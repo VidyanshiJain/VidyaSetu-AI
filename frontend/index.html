@@ -7,55 +7,170 @@
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-  <div class="container">
-    <div class="header">
-      <h1>MockMind</h1>
-      <p class="tagline">Multimodal Study Assistant • Extract, Visualize & Revise</p>
-    </div>
+  <div class="app-shell">
+    <!-- LEFT SIDEBAR -->
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-header">
+        <div class="sidebar-brand">MockMind</div>
+        <button type="button" id="newNoteBtn" class="btn-new-note">+ New Note</button>
+      </div>
 
-    <div class="upload-section">
-      <label class="section-label">1. Upload Handwritten Notes / PDF</label>
-      <input type="file" id="notesInput" accept="image/*,.pdf" multiple />
-    </div>
+      <div class="sidebar-search">
+        <input
+          type="text"
+          id="searchNotesInput"
+          placeholder="Search notes..."
+          aria-label="Search saved notes"
+        />
+      </div>
 
-    <!-- FEATURE MODE SELECTOR -->
-    <div class="mode-section">
-      <label class="section-label">2. Choose Feature Mode</label>
-      <div class="mode-options">
-        <div class="mode-card active" data-mode="exact">
-          <div class="mode-icon">📝</div>
-          <div class="mode-info">
-            <strong>Exact Words & Recreated Diagram</strong>
-            <span>Literal transcription + diagrams converted to visual drawings</span>
+      <div class="sidebar-section">
+        <div class="sidebar-section-header">
+          <span>Folders</span>
+          <button type="button" id="toggleFolderFormBtn" class="btn-small-ghost">+ New Folder</button>
+        </div>
+
+        <div id="newFolderForm" class="new-folder-form hidden">
+          <input type="text" id="folderSubjectInput" placeholder="Subject (e.g., DBMS)" />
+          <input type="text" id="folderUnitInput" placeholder="Unit (e.g., Unit 1)" />
+          <button type="button" id="addFolderBtn" class="btn-add-folder">Add Folder</button>
+        </div>
+
+        <div id="foldersList" class="folders-list"></div>
+      </div>
+
+      <div class="sidebar-section sidebar-notes-section">
+        <div class="sidebar-section-header">
+          <span>Saved Notes</span>
+          <span id="notesCountBadge" class="notes-count-badge">0</span>
+        </div>
+        <div id="savedNotesList" class="saved-notes-list"></div>
+      </div>
+    </aside>
+
+    <!-- MAIN WORKSPACE -->
+    <main class="main-workspace">
+      <div class="container">
+        <div class="workspace-topbar">
+          <button type="button" id="sidebarToggleBtn" class="sidebar-toggle-btn" title="Toggle Sidebar">
+            ☰ Library
+          </button>
+          <div class="header">
+            <h1>MockMind</h1>
+            <p class="tagline">Multimodal Study Assistant • Extract, Visualize & Revise</p>
           </div>
         </div>
-        <div class="mode-card" data-mode="mindmap">
-          <div class="mode-icon">🧠</div>
-          <div class="mode-info">
-            <strong>Efficient Notes & Mindmap</strong>
-            <span>Convert notes to quick cheat sheet + visual Mindmap graph</span>
+
+        <div class="upload-section">
+          <label class="section-label">1. Upload Handwritten Notes / PDF</label>
+          <div class="upload-box">
+            <input type="file" id="notesInput" accept="image/*,.pdf" multiple />
+          </div>
+
+          <div id="pdfRangeBar" class="pdf-range-bar hidden">
+            <span id="pdfInfoBadge" class="pdf-info-badge">📄 PDF detected</span>
+            <div class="pdf-range-inputs">
+              <label for="pdfStartPage">From</label>
+              <input type="number" id="pdfStartPage" min="1" value="1" />
+              <label for="pdfEndPage">To</label>
+              <input type="number" id="pdfEndPage" min="1" value="1" />
+            </div>
+            <div class="pdf-presets">
+              <button type="button" id="presetAllBtn" class="btn-preset">All Pages</button>
+              <button type="button" id="presetFirst15Btn" class="btn-preset">First 15</button>
+              <button type="button" id="presetNext15Btn" class="btn-preset">Next 15</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="mode-section">
+          <label class="section-label">2. Choose Feature Mode</label>
+          <div class="mode-options">
+            <div class="mode-card active" data-mode="exact">
+              <span class="mode-ready-badge hidden">✓ Ready</span>
+              <div class="mode-icon">📝</div>
+              <div class="mode-info">
+                <strong>Exact Words & Recreated Diagram</strong>
+                <span>Literal transcription + auto-cropped clean diagrams</span>
+              </div>
+            </div>
+            <div class="mode-card" data-mode="mindmap">
+              <span class="mode-ready-badge hidden">✓ Ready</span>
+              <div class="mode-icon">🧠</div>
+              <div class="mode-info">
+                <strong>Efficient Notes & Mindmap</strong>
+                <span>Fast JSON-to-UI visual mindmap + crisp revision sheet</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <button id="extractBtn">Generate Output</button>
+        <div id="progressContainer" class="progress-container hidden">
+          <div class="progress-top">
+            <span id="progressText" class="progress-text">Processing...</span>
+            <button type="button" id="stopExtractBtn" class="btn-stop-extract">⏹ Stop</button>
+          </div>
+          <div class="progress-track">
+            <div id="progressFill" class="progress-fill" style="width: 0%;"></div>
+          </div>
+        </div>
+        <p id="statusText"></p>
+
+        <!-- SAVE & EXPORT TOOLBAR -->
+        <div class="save-export-toolbar">
+          <input
+            type="text"
+            id="noteTitleInput"
+            class="toolbar-title-input"
+            placeholder="Note Title (e.g., Normalization in DBMS)"
+          />
+          <input
+            type="text"
+            id="noteSubjectInput"
+            class="toolbar-meta-input"
+            list="subjectDatalist"
+            placeholder="Subject (e.g., DBMS)"
+          />
+          <datalist id="subjectDatalist"></datalist>
+
+          <input
+            type="text"
+            id="noteUnitInput"
+            class="toolbar-meta-input"
+            list="unitDatalist"
+            placeholder="Unit (e.g., Unit 1)"
+          />
+          <datalist id="unitDatalist"></datalist>
+
+          <button type="button" id="saveNoteBtn" class="btn-save-note">💾 Save Note</button>
+          <button type="button" id="exportPdfBtn" class="btn-export-pdf">📄 Export PDF</button>
+        </div>
+
+        <!-- PRINT-ONLY HEADER -->
+        <div id="printHeader" class="print-only-header">
+          <h1 id="printTitle">MockMind Study Note</h1>
+          <div id="printMeta" class="print-meta"></div>
+        </div>
+
+        <h3 class="output-heading">
+          Output (Niche notes par seedhe click karke edit kar sakte hain)
+        </h3>
+
+        <div class="output-wrapper">
+          <div id="visualSlot" class="visual-slot hidden" contenteditable="false"></div>
+
+          <div id="notesDisplay" class="notes-content-box" contenteditable="true">
+            <div class="empty-state">
+              <span class="icon">📄</span>
+              <p>Notes upload karke mode select karein, phir "Generate Output" par click karein.</p>
+            </div>
           </div>
         </div>
       </div>
-    </div>
-
-    <button id="extractBtn">Generate Output</button>
-    <p id="statusText"></p>
-
-    <h3 style="margin-top: 24px; margin-bottom: 10px; font-size: 15px; color: #475569;">
-      Output (Seedhe click karke edit kar sakte hain)
-    </h3>
-
-    <div id="notesDisplay" class="notes-content-box" contenteditable="true">
-      <div class="empty-state">
-        <span class="icon">📄</span>
-        <p>Notes upload karke mode select karein, phir "Generate Output" par click karein.</p>
-      </div>
-    </div>
+    </main>
   </div>
 
-  <!-- Mermaid.js library (fast, clean diagrams aur mindmaps draw karne ke liye) -->
-  <script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
