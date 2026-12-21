@@ -1,5 +1,10 @@
 const API_BASE = "http://127.0.0.1:8000";
 
+// View Containers
+const extractorView = document.getElementById("extractorView");
+const savedNoteView = document.getElementById("savedNoteView");
+
+// Extractor DOM Elements
 const notesInput = document.getElementById("notesInput");
 const extractBtn = document.getElementById("extractBtn");
 const statusText = document.getElementById("statusText");
@@ -20,7 +25,7 @@ const progressText = document.getElementById("progressText");
 const progressFill = document.getElementById("progressFill");
 const stopExtractBtn = document.getElementById("stopExtractBtn");
 
-// Phase 4 Sidebar & Toolbar Elements
+// Sidebar & Library Elements
 const sidebar = document.getElementById("sidebar");
 const sidebarToggleBtn = document.getElementById("sidebarToggleBtn");
 const newNoteBtn = document.getElementById("newNoteBtn");
@@ -34,6 +39,7 @@ const foldersList = document.getElementById("foldersList");
 const savedNotesList = document.getElementById("savedNotesList");
 const notesCountBadge = document.getElementById("notesCountBadge");
 
+// Extractor Save/Export Toolbar
 const noteTitleInput = document.getElementById("noteTitleInput");
 const noteSubjectInput = document.getElementById("noteSubjectInput");
 const noteUnitInput = document.getElementById("noteUnitInput");
@@ -41,17 +47,54 @@ const subjectDatalist = document.getElementById("subjectDatalist");
 const unitDatalist = document.getElementById("unitDatalist");
 const saveNoteBtn = document.getElementById("saveNoteBtn");
 const exportPdfBtn = document.getElementById("exportPdfBtn");
+
+// Source Switcher & YouTube Elements
+const sourceTabs = document.querySelectorAll(".source-tab");
+const fileSourcePanel = document.getElementById("fileSourcePanel");
+const youtubeSourcePanel = document.getElementById("youtubeSourcePanel");
+const youtubeUrlInput = document.getElementById("youtubeUrlInput");
+const fetchYtInfoBtn = document.getElementById("fetchYtInfoBtn");
+const ytLanguageSelect = document.getElementById("ytLanguageSelect");
+const ytPreviewCard = document.getElementById("ytPreviewCard");
+const ytThumbImg = document.getElementById("ytThumbImg");
+const ytVideoTitle = document.getElementById("ytVideoTitle");
+const ytVideoMeta = document.getElementById("ytVideoMeta");
+const ytCaptionStatus = document.getElementById("ytCaptionStatus");
+const toggleManualTranscriptBtn = document.getElementById("toggleManualTranscriptBtn");
+const ytManualTranscriptBox = document.getElementById("ytManualTranscriptBox");
+const ytManualTranscript = document.getElementById("ytManualTranscript");
+
+// Saved Note View Elements
+const backToExtractorBtn = document.getElementById("backToExtractorBtn");
+const savedNoteSourceBadge = document.getElementById("savedNoteSourceBadge");
+const savedNoteWatchLink = document.getElementById("savedNoteWatchLink");
+const savedNoteTimestamp = document.getElementById("savedNoteTimestamp");
+const savedNoteTitle = document.getElementById("savedNoteTitle");
+const savedNoteSubject = document.getElementById("savedNoteSubject");
+const savedNoteUnit = document.getElementById("savedNoteUnit");
+const updateSavedNoteBtn = document.getElementById("updateSavedNoteBtn");
+const exportSavedPdfBtn = document.getElementById("exportSavedPdfBtn");
+const deleteSavedNoteBtn = document.getElementById("deleteSavedNoteBtn");
+const savedNoteStatusText = document.getElementById("savedNoteStatusText");
+const savedModeTabs = document.querySelectorAll(".saved-mode-tab");
+const savedVisualSlot = document.getElementById("savedVisualSlot");
+const savedNotesDisplay = document.getElementById("savedNotesDisplay");
+
+// Print Header
 const printTitle = document.getElementById("printTitle");
 const printMeta = document.getElementById("printMeta");
 
 let selectedMode = "exact";
-let activeNoteId = null;
+let activeSidebarNoteId = null;
 let activeFolderFilter = { subject: null, unit: null };
 let searchDebounceTimer = null;
 let activeSourceMeta = { sourceType: "image", sourceRef: "" };
 let pdfMeta = { totalPages: 0, isDigital: false };
 let activeAbortController = null;
 let isCancelled = false;
+let activeInputSource = "file";
+let currentYoutubeMeta = { url: "", videoId: "", title: "", thumbnailUrl: "", transcriptAvailable: true };
+let ytInfoDebounceTimer = null;
 
 const DEFAULT_EMPTY_NOTES = {
   exact: `
@@ -66,9 +109,21 @@ const DEFAULT_EMPTY_NOTES = {
       <p>Notes upload karke "Efficient Notes & Mindmap" mode mein "Generate Output" par click karein.</p>
     </div>
   `,
+  savedExact: `
+    <div class="empty-state">
+      <span class="icon">📝</span>
+      <p>Is saved note mein Exact Notes save nahi hain.</p>
+    </div>
+  `,
+  savedMindmap: `
+    <div class="empty-state">
+      <span class="icon">🧠</span>
+      <p>Is saved note mein Mindmap & Summary save nahi hain.</p>
+    </div>
+  `,
 };
 
-function createEmptyTabState() {
+function createEmptyExtractorState() {
   try {
     return {
       exact: {
@@ -88,12 +143,39 @@ function createEmptyTabState() {
       },
     };
   } catch (err) {
-    console.error("createEmptyTabState error:", err);
+    console.error("createEmptyExtractorState error:", err);
     return { exact: {}, mindmap: {} };
   }
 }
 
-let tabState = createEmptyTabState();
+function createEmptySavedNoteState() {
+  try {
+    return {
+      noteId: null,
+      sourceType: "image",
+      sourceRef: "",
+      updatedAt: "",
+      activeMode: "exact",
+      exact: {
+        notesHtml: DEFAULT_EMPTY_NOTES.savedExact,
+        diagrams: [],
+        hasContent: false,
+      },
+      mindmap: {
+        notesHtml: DEFAULT_EMPTY_NOTES.savedMindmap,
+        mindmapData: null,
+        hasVisual: false,
+        hasContent: false,
+      },
+    };
+  } catch (err) {
+    console.error("createEmptySavedNoteState error:", err);
+    return { noteId: null, activeMode: "exact", exact: {}, mindmap: {} };
+  }
+}
+
+let extractorState = createEmptyExtractorState();
+let savedNoteState = createEmptySavedNoteState();
 
 // Card color themes aur unke curved connector strokes
 const CARD_THEMES = [
@@ -187,10 +269,27 @@ function getSelectedPageRange() {
   }
 }
 
+function saveNotesFromElement(displayEl, stateObj, modeKey) {
+  try {
+    if (!displayEl || !stateObj || !stateObj[modeKey]) return;
+    const isEmptyOrLoading =
+      Boolean(displayEl.querySelector(".empty-state")) ||
+      Boolean(displayEl.querySelector(".loading"));
+    if (isEmptyOrLoading) return;
+
+    const currentHtml = displayEl.innerHTML;
+    stateObj[modeKey].notesHtml = currentHtml;
+    if (currentHtml && currentHtml.trim()) {
+      stateObj[modeKey].hasContent = true;
+    }
+  } catch (err) {
+    console.error("saveNotesFromElement error:", err);
+  }
+}
+
 function saveCurrentTabNotes() {
   try {
-    if (!tabState[selectedMode]) return;
-    tabState[selectedMode].notesHtml = notesDisplay.innerHTML;
+    saveNotesFromElement(notesDisplay, extractorState, selectedMode);
   } catch (err) {
     console.error("saveCurrentTabNotes error:", err);
   }
@@ -209,6 +308,19 @@ function markModeReady(mode, isReady = true) {
   }
 }
 
+function markSavedTabReady(mode, isReady = true) {
+  try {
+    const tab = document.querySelector(`.saved-mode-tab[data-saved-mode="${mode}"]`);
+    if (!tab) return;
+    const badge = tab.querySelector(".saved-tab-badge");
+    if (badge) {
+      badge.classList.toggle("hidden", !isReady);
+    }
+  } catch (err) {
+    console.error("markSavedTabReady error:", err);
+  }
+}
+
 function autoSuggestTitle() {
   try {
     if (noteTitleInput.value.trim()) return;
@@ -219,8 +331,8 @@ function autoSuggestTitle() {
       return;
     }
 
-    if (tabState.mindmap.mindmapData && tabState.mindmap.mindmapData.center) {
-      noteTitleInput.value = String(tabState.mindmap.mindmapData.center).trim().slice(0, 80);
+    if (extractorState.mindmap.mindmapData && extractorState.mindmap.mindmapData.center) {
+      noteTitleInput.value = String(extractorState.mindmap.mindmapData.center).trim().slice(0, 80);
     }
   } catch (err) {
     console.error("autoSuggestTitle error:", err);
@@ -237,61 +349,6 @@ function downloadDataUrl(dataUrl, filename) {
     document.body.removeChild(a);
   } catch (err) {
     console.error("downloadDataUrl error:", err);
-  }
-}
-
-function renderCroppedDiagrams(diagrams) {
-  try {
-    if (!Array.isArray(diagrams) || diagrams.length === 0) {
-      visualSlot.innerHTML = "";
-      visualSlot.classList.add("hidden");
-      return;
-    }
-
-    const cardsHtml = diagrams
-      .map((diag, idx) => {
-        const caption = escapeHtml(diag.caption || "Extracted Diagram");
-        const src = escapeHtml(diag.image_data_url || "");
-        if (!src) return "";
-        return `
-          <div class="cropped-diagram-card">
-            <div class="cropped-diagram-header">
-              <div class="cropped-diagram-caption">${caption}</div>
-              <button type="button" class="btn-download-visual" data-diag-idx="${idx}">⬇ Download PNG</button>
-            </div>
-            <img src="${src}" alt="${caption}" />
-          </div>
-        `;
-      })
-      .join("");
-
-    if (!cardsHtml.trim()) {
-      visualSlot.innerHTML = "";
-      visualSlot.classList.add("hidden");
-      return;
-    }
-
-    visualSlot.innerHTML = `<div class="cropped-diagrams-grid">${cardsHtml}</div>`;
-    visualSlot.classList.remove("hidden");
-
-    const downloadBtns = visualSlot.querySelectorAll(".btn-download-visual[data-diag-idx]");
-    downloadBtns.forEach((btn) => {
-      btn.addEventListener("click", () => {
-        try {
-          const idx = Number(btn.getAttribute("data-diag-idx"));
-          const diag = diagrams[idx];
-          if (!diag || !diag.image_data_url) return;
-          const filename = `${sanitizeFilename(diag.caption, `diagram-${idx + 1}`)}.png`;
-          downloadDataUrl(diag.image_data_url, filename);
-        } catch (err) {
-          console.error("Diagram download click error:", err);
-        }
-      });
-    });
-  } catch (err) {
-    console.error("renderCroppedDiagrams error:", err);
-    visualSlot.innerHTML = `<div class="visual-error">Diagram render karne mein error aaya: ${escapeHtml(err.message)}</div>`;
-    visualSlot.classList.remove("hidden");
   }
 }
 
@@ -315,21 +372,20 @@ function buildInlineDiagramHtml(imageDataUrl, caption) {
   }
 }
 
-function renderTabState(mode) {
+function renderExtractorState(mode) {
   try {
-    const state = tabState[mode];
+    const state = extractorState[mode];
     if (!state) return;
 
     notesDisplay.innerHTML = state.notesHtml || DEFAULT_EMPTY_NOTES[mode];
     statusText.textContent = state.statusMessage || "";
 
     if (mode === "exact") {
-      // Exact-mode diagrams are rendered inline inside #notesDisplay
       visualSlot.innerHTML = "";
       visualSlot.classList.add("hidden");
     } else if (mode === "mindmap") {
       if (state.hasVisual && state.mindmapData) {
-        renderMindmapFromJson(state.mindmapData);
+        renderMindmapFromJson(state.mindmapData, visualSlot);
       } else if (state.hasVisual && state.visualHtml) {
         visualSlot.innerHTML = state.visualHtml;
         visualSlot.classList.remove("hidden");
@@ -339,13 +395,13 @@ function renderTabState(mode) {
       }
     }
   } catch (err) {
-    console.error("renderTabState error:", err);
+    console.error("renderExtractorState error:", err);
   }
 }
 
-function switchModeAndTab(targetMode) {
+function switchExtractorMode(targetMode) {
   try {
-    if (!targetMode || !tabState[targetMode]) return;
+    if (!targetMode || !extractorState[targetMode]) return;
 
     if (targetMode !== selectedMode) {
       saveCurrentTabNotes();
@@ -357,49 +413,132 @@ function switchModeAndTab(targetMode) {
       c.classList.toggle("active", isMatch);
     });
 
-    renderTabState(selectedMode);
+    renderExtractorState(selectedMode);
   } catch (err) {
-    console.error("switchModeAndTab error:", err);
+    console.error("switchExtractorMode error:", err);
   }
 }
 
-// Top 2 mode cards act as persistent tabs
+// Top 2 mode cards act as persistent tabs for Extractor View
 modeCards.forEach((card) => {
   card.addEventListener("click", () => {
     try {
       const targetMode = card.getAttribute("data-mode") || "exact";
-      switchModeAndTab(targetMode);
+      switchExtractorMode(targetMode);
     } catch (err) {
       console.error("Mode card click error:", err);
     }
   });
 });
 
-// Keep live edits synced into current tabState
-notesDisplay.addEventListener("input", () => {
+// Generic delegated handlers for both #notesDisplay and #savedNotesDisplay
+function attachNotesDelegatedHandlers(displayEl, getTargetContextFn) {
   try {
-    saveCurrentTabNotes();
-  } catch (err) {
-    console.error("notesDisplay input sync error:", err);
-  }
-});
+    if (!displayEl) return;
 
-// Delegated click listener for inline diagram PNG downloads inside #notesDisplay
-notesDisplay.addEventListener("click", (e) => {
-  try {
-    const btn = e.target && e.target.closest(".inline-diagram-download-btn");
-    if (!btn) return;
-    e.preventDefault();
-    const card = btn.closest(".inline-diagram-card");
-    if (!card) return;
-    const img = card.querySelector("img.inline-diagram-img");
-    if (!img || !img.src) return;
-    const caption = btn.getAttribute("data-caption") || "extracted-diagram";
-    downloadDataUrl(img.src, `${sanitizeFilename(caption, "diagram")}.png`);
+    displayEl.addEventListener("input", () => {
+      try {
+        const ctx = getTargetContextFn();
+        saveNotesFromElement(displayEl, ctx.stateObj, ctx.modeKey);
+      } catch (err) {
+        console.error("Display input sync error:", err);
+      }
+    });
+
+    displayEl.addEventListener("click", (e) => {
+      try {
+        const tsLink = e.target && e.target.closest("a.yt-timestamp");
+        if (tsLink && tsLink.href) {
+          e.preventDefault();
+          window.open(tsLink.href, "_blank", "noopener,noreferrer");
+          return;
+        }
+
+        const dlBtn = e.target && e.target.closest(".inline-diagram-download-btn");
+        if (dlBtn) {
+          e.preventDefault();
+          const card = dlBtn.closest(".inline-diagram-card");
+          if (!card) return;
+          const img = card.querySelector("img.inline-diagram-img");
+          if (!img || !img.src) return;
+          const caption = dlBtn.getAttribute("data-caption") || "extracted-diagram";
+          downloadDataUrl(img.src, `${sanitizeFilename(caption, "diagram")}.png`);
+          return;
+        }
+
+        const removeBtn = e.target && e.target.closest(".placeholder-remove-btn");
+        if (removeBtn) {
+          e.preventDefault();
+          const placeholderCard = removeBtn.closest(".inline-placeholder-card");
+          if (!placeholderCard) return;
+          placeholderCard.remove();
+          const ctx = getTargetContextFn();
+          saveNotesFromElement(displayEl, ctx.stateObj, ctx.modeKey);
+          return;
+        }
+
+        const replaceBtn = e.target && e.target.closest(".placeholder-replace-btn");
+        if (replaceBtn) {
+          e.preventDefault();
+          const placeholderCard = replaceBtn.closest(".inline-placeholder-card");
+          if (!placeholderCard) return;
+
+          const titleEl = placeholderCard.querySelector(".placeholder-title");
+          const caption = (titleEl && titleEl.textContent.trim()) || "Uploaded Image";
+
+          const fileInput = document.createElement("input");
+          fileInput.type = "file";
+          fileInput.accept = "image/*";
+          fileInput.style.display = "none";
+
+          fileInput.addEventListener("change", () => {
+            try {
+              const file = fileInput.files && fileInput.files[0];
+              if (!file) return;
+
+              const reader = new FileReader();
+              reader.onload = () => {
+                try {
+                  if (!reader.result || !placeholderCard.isConnected) return;
+                  placeholderCard.outerHTML = buildInlineDiagramHtml(String(reader.result), caption);
+                  const ctx = getTargetContextFn();
+                  saveNotesFromElement(displayEl, ctx.stateObj, ctx.modeKey);
+                } catch (loadErr) {
+                  console.error("Placeholder FileReader onload error:", loadErr);
+                }
+              };
+              reader.onerror = () => {
+                console.error("Placeholder FileReader error");
+              };
+              reader.readAsDataURL(file);
+            } catch (changeErr) {
+              console.error("Placeholder fileInput change error:", changeErr);
+            } finally {
+              if (fileInput.parentNode) fileInput.parentNode.removeChild(fileInput);
+            }
+          });
+
+          document.body.appendChild(fileInput);
+          fileInput.click();
+        }
+      } catch (err) {
+        console.error("Delegated notes click error:", err);
+      }
+    });
   } catch (err) {
-    console.error("Inline diagram download click error:", err);
+    console.error("attachNotesDelegatedHandlers error:", err);
   }
-});
+}
+
+attachNotesDelegatedHandlers(notesDisplay, () => ({
+  stateObj: extractorState,
+  modeKey: selectedMode,
+}));
+
+attachNotesDelegatedHandlers(savedNotesDisplay, () => ({
+  stateObj: savedNoteState,
+  modeKey: savedNoteState.activeMode,
+}));
 
 // ===== JSON-TO-UI MINDMAP BUILDER & STANDALONE EXPORT =====
 function createBranchCardHtml(branch, themeIndex, side) {
@@ -488,6 +627,20 @@ function drawMindmapConnectors(canvasEl) {
     });
   } catch (err) {
     console.error("drawMindmapConnectors error:", err);
+  }
+}
+
+function redrawVisibleMindmapConnectors() {
+  try {
+    const isSavedVisible = !savedNoteView.classList.contains("hidden");
+    const targetSlot = isSavedVisible ? savedVisualSlot : visualSlot;
+    if (!targetSlot || targetSlot.classList.contains("hidden")) return;
+    const canvas = targetSlot.querySelector(".mindmap-canvas");
+    if (canvas) {
+      requestAnimationFrame(() => drawMindmapConnectors(canvas));
+    }
+  } catch (err) {
+    console.error("redrawVisibleMindmapConnectors error:", err);
   }
 }
 
@@ -627,8 +780,9 @@ function downloadMindmapPng(data) {
   }
 }
 
-function renderMindmapFromJson(data) {
+function renderMindmapFromJson(data, targetSlotEl = visualSlot) {
   try {
+    if (!targetSlotEl) return;
     const branches = Array.isArray(data.branches) ? data.branches : [];
     const mid = Math.ceil(branches.length / 2);
     const leftBranches = branches.slice(0, mid);
@@ -641,7 +795,7 @@ function renderMindmapFromJson(data) {
       .map((b, idx) => createBranchCardHtml(b, idx + mid, "right"))
       .join("");
 
-    visualSlot.innerHTML = `
+    targetSlotEl.innerHTML = `
       <div class="mindmap-canvas">
         <button type="button" class="btn-download-visual mindmap-download-btn">⬇ Download Mindmap</button>
         <svg class="mindmap-connectors" xmlns="http://www.w3.org/2000/svg"></svg>
@@ -657,9 +811,9 @@ function renderMindmapFromJson(data) {
         </div>
       </div>
     `;
-    visualSlot.classList.remove("hidden");
+    targetSlotEl.classList.remove("hidden");
 
-    const dlBtn = visualSlot.querySelector(".mindmap-download-btn");
+    const dlBtn = targetSlotEl.querySelector(".mindmap-download-btn");
     if (dlBtn) {
       dlBtn.addEventListener("click", () => {
         try {
@@ -670,32 +824,120 @@ function renderMindmapFromJson(data) {
       });
     }
 
-    const canvas = visualSlot.querySelector(".mindmap-canvas");
+    const canvas = targetSlotEl.querySelector(".mindmap-canvas");
     requestAnimationFrame(() => drawMindmapConnectors(canvas));
   } catch (err) {
     console.error("renderMindmapFromJson error:", err);
-    visualSlot.innerHTML = `<div class="visual-error">Mindmap render karne mein error aaya: ${escapeHtml(err.message)}</div>`;
-    visualSlot.classList.remove("hidden");
+    if (targetSlotEl) {
+      targetSlotEl.innerHTML = `<div class="visual-error">Mindmap render karne mein error aaya: ${escapeHtml(err.message)}</div>`;
+      targetSlotEl.classList.remove("hidden");
+    }
   }
 }
 
 window.addEventListener("resize", () => {
   try {
-    const canvas = visualSlot.querySelector(".mindmap-canvas");
-    if (canvas) drawMindmapConnectors(canvas);
+    redrawVisibleMindmapConnectors();
   } catch (err) {
     console.error("Resize connector redraw error:", err);
   }
 });
 
-// ===== PHASE 4: SIDEBAR, FOLDERS, SAVED NOTES, SEARCH & PDF EXPORT =====
+// ===== VIEW NAVIGATION & DEDICATED SAVED NOTE VIEW =====
+function showExtractorView() {
+  try {
+    savedNoteView.classList.add("hidden");
+    extractorView.classList.remove("hidden");
+    activeSidebarNoteId = null;
+    savedNotesList.querySelectorAll(".saved-note-item").forEach((el) => {
+      el.classList.remove("active");
+    });
+    redrawVisibleMindmapConnectors();
+  } catch (err) {
+    console.error("showExtractorView error:", err);
+  }
+}
+
+function showSavedNoteView() {
+  try {
+    extractorView.classList.add("hidden");
+    savedNoteView.classList.remove("hidden");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  } catch (err) {
+    console.error("showSavedNoteView error:", err);
+  }
+}
+
+function renderSavedNoteTab(mode) {
+  try {
+    const state = savedNoteState[mode];
+    if (!state) return;
+
+    if (mode === "exact") {
+      savedVisualSlot.innerHTML = "";
+      savedVisualSlot.classList.add("hidden");
+      savedNotesDisplay.innerHTML = state.notesHtml || DEFAULT_EMPTY_NOTES.savedExact;
+    } else if (mode === "mindmap") {
+      savedNotesDisplay.innerHTML = state.notesHtml || DEFAULT_EMPTY_NOTES.savedMindmap;
+      if (state.hasVisual && state.mindmapData) {
+        renderMindmapFromJson(state.mindmapData, savedVisualSlot);
+      } else {
+        savedVisualSlot.innerHTML = "";
+        savedVisualSlot.classList.add("hidden");
+      }
+    }
+  } catch (err) {
+    console.error("renderSavedNoteTab error:", err);
+  }
+}
+
+function switchSavedNoteMode(targetMode) {
+  try {
+    if (!targetMode || !savedNoteState[targetMode]) return;
+
+    if (targetMode !== savedNoteState.activeMode) {
+      saveNotesFromElement(savedNotesDisplay, savedNoteState, savedNoteState.activeMode);
+      savedNoteState.activeMode = targetMode;
+    }
+
+    savedModeTabs.forEach((tab) => {
+      const isMatch = tab.getAttribute("data-saved-mode") === savedNoteState.activeMode;
+      tab.classList.toggle("active", isMatch);
+    });
+
+    renderSavedNoteTab(savedNoteState.activeMode);
+  } catch (err) {
+    console.error("switchSavedNoteMode error:", err);
+  }
+}
+
+savedModeTabs.forEach((tab) => {
+  tab.addEventListener("click", () => {
+    try {
+      const targetMode = tab.getAttribute("data-saved-mode") || "exact";
+      switchSavedNoteMode(targetMode);
+    } catch (err) {
+      console.error("Saved mode tab click error:", err);
+    }
+  });
+});
+
+backToExtractorBtn.addEventListener("click", () => {
+  try {
+    saveNotesFromElement(savedNotesDisplay, savedNoteState, savedNoteState.activeMode);
+    showExtractorView();
+  } catch (err) {
+    console.error("backToExtractorBtn click error:", err);
+  }
+});
+
+// ===== SIDEBAR, FOLDERS, SAVED NOTES, SEARCH =====
 sidebarToggleBtn.addEventListener("click", () => {
   try {
     sidebar.classList.toggle("collapsed");
     setTimeout(() => {
       try {
-        const canvas = visualSlot.querySelector(".mindmap-canvas");
-        if (canvas) drawMindmapConnectors(canvas);
+        redrawVisibleMindmapConnectors();
       } catch (err) {
         console.error("Sidebar toggle redraw error:", err);
       }
@@ -852,12 +1094,13 @@ function renderSavedNotesList(notes) {
 
     savedNotesList.innerHTML = notes
       .map((n) => {
-        const isActive = activeNoteId === n.id;
+        const isActive = activeSidebarNoteId === n.id;
         const dateStr = n.updated_at ? new Date(n.updated_at).toLocaleDateString() : "";
+        const srcIcon = n.source_type === "youtube" ? "▶️" : n.source_type === "pdf" ? "📄" : "🖼️";
         return `
           <div class="saved-note-item ${isActive ? "active" : ""}" data-note-id="${n.id}">
             <div class="saved-note-top">
-              <div class="saved-note-title">${escapeHtml(n.title || "Untitled Note")}</div>
+              <div class="saved-note-title">${srcIcon} ${escapeHtml(n.title || "Untitled Note")}</div>
               <button type="button" class="btn-delete-note" data-delete-id="${n.id}" title="Delete Note">🗑️</button>
             </div>
             <div class="saved-note-meta">
@@ -874,7 +1117,7 @@ function renderSavedNotesList(notes) {
         try {
           if (e.target && e.target.closest(".btn-delete-note")) return;
           const id = Number(item.getAttribute("data-note-id"));
-          if (id) loadNoteIntoWorkspace(id);
+          if (id) openSavedNote(id);
         } catch (err) {
           console.error("Saved note item click error:", err);
         }
@@ -894,9 +1137,9 @@ function renderSavedNotesList(notes) {
           const data = await res.json();
           if (data.status === "error") throw new Error(data.message);
 
-          if (activeNoteId === id) {
-            activeNoteId = null;
-            saveNoteBtn.textContent = "💾 Save Note";
+          if (savedNoteState.noteId === id) {
+            savedNoteState = createEmptySavedNoteState();
+            showExtractorView();
           }
           await loadFolders();
           await loadSavedNotes();
@@ -932,7 +1175,7 @@ async function loadSavedNotes() {
   }
 }
 
-async function loadNoteIntoWorkspace(noteId) {
+async function openSavedNote(noteId) {
   try {
     const res = await fetch(`${API_BASE}/notes/${noteId}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -942,20 +1185,26 @@ async function loadNoteIntoWorkspace(noteId) {
     }
 
     const note = data.note;
-    activeNoteId = note.id;
-    activeSourceMeta = {
-      sourceType: note.source_type || "image",
-      sourceRef: note.source_ref || "",
-    };
-    noteTitleInput.value = note.title || "";
-    noteSubjectInput.value = note.subject || "General";
-    noteUnitInput.value = note.unit || "Unit 1";
-    saveNoteBtn.textContent = "💾 Update Note";
+    activeSidebarNoteId = note.id;
 
-    const hasExact = Boolean(note.exact_html && note.exact_html.trim()) ||
+    let parsedMindmapData = null;
+    try {
+      if (note.mindmap_data && typeof note.mindmap_data === "object") {
+        parsedMindmapData = note.mindmap_data;
+      } else if (typeof note.mindmap_json === "string" && note.mindmap_json.trim()) {
+        parsedMindmapData = JSON.parse(note.mindmap_json);
+      }
+    } catch (mmParseErr) {
+      console.error("mindmap_json parse error:", mmParseErr);
+      parsedMindmapData = null;
+    }
+
+    const hasExact =
+      Boolean(note.exact_html && note.exact_html.trim()) ||
       (Array.isArray(note.exact_diagrams) && note.exact_diagrams.length > 0);
-    const hasMindmap = Boolean(note.mindmap_html && note.mindmap_html.trim()) ||
-      Boolean(note.mindmap_data);
+    const hasMindmap =
+      Boolean(note.mindmap_html && note.mindmap_html.trim()) ||
+      Boolean(parsedMindmapData);
 
     let restoredExactHtml = note.exact_html || "";
     const legacyDiagrams = Array.isArray(note.exact_diagrams) ? note.exact_diagrams : [];
@@ -966,53 +1215,86 @@ async function loadNoteIntoWorkspace(noteId) {
       restoredExactHtml = restoredExactHtml ? `${restoredExactHtml}\n${legacyHtml}` : legacyHtml;
     }
 
-    tabState = createEmptyTabState();
-    tabState.exact = {
-      notesHtml: restoredExactHtml || DEFAULT_EMPTY_NOTES.exact,
-      diagrams: [],
-      hasVisual: false,
-      hasContent: hasExact,
-      statusMessage: hasExact ? "Saved Exact note loaded." : "",
-    };
-    tabState.mindmap = {
-      notesHtml: note.mindmap_html || DEFAULT_EMPTY_NOTES.mindmap,
-      visualHtml: "",
-      mindmapData: note.mindmap_data || null,
-      hasVisual: Boolean(note.mindmap_data),
-      hasContent: hasMindmap,
-      statusMessage: hasMindmap ? "Saved Mindmap note loaded." : "",
+    const defaultMode = hasExact ? "exact" : hasMindmap ? "mindmap" : "exact";
+
+    savedNoteState = {
+      noteId: note.id,
+      sourceType: note.source_type || "image",
+      sourceRef: note.source_ref || "",
+      updatedAt: note.updated_at || "",
+      activeMode: defaultMode,
+      exact: {
+        notesHtml: restoredExactHtml || DEFAULT_EMPTY_NOTES.savedExact,
+        diagrams: legacyDiagrams,
+        hasContent: hasExact,
+      },
+      mindmap: {
+        notesHtml: note.mindmap_html || DEFAULT_EMPTY_NOTES.savedMindmap,
+        mindmapData: parsedMindmapData,
+        hasVisual: Boolean(parsedMindmapData),
+        hasContent: hasMindmap,
+      },
     };
 
-    markModeReady("exact", hasExact);
-    markModeReady("mindmap", hasMindmap);
-
-    if (!tabState[selectedMode].hasContent) {
-      selectedMode = hasExact ? "exact" : hasMindmap ? "mindmap" : "exact";
+    // Populate Saved Note View metadata & toolbar
+    savedNoteTitle.value = note.title || "";
+    savedNoteSubject.value = note.subject || "General";
+    savedNoteUnit.value = note.unit || "Unit 1";
+    savedNoteSourceBadge.textContent =
+      savedNoteState.sourceType === "youtube"
+        ? "▶️ YouTube"
+        : savedNoteState.sourceType === "pdf"
+        ? "📄 PDF"
+        : "🖼️ Image";
+    if (savedNoteState.sourceType === "youtube" && savedNoteState.sourceRef) {
+      savedNoteWatchLink.href = savedNoteState.sourceRef;
+      savedNoteWatchLink.classList.remove("hidden");
+    } else {
+      savedNoteWatchLink.href = "#";
+      savedNoteWatchLink.classList.add("hidden");
     }
-    switchModeAndTab(selectedMode);
+    savedNoteTimestamp.textContent = savedNoteState.updatedAt
+      ? `Updated: ${new Date(savedNoteState.updatedAt).toLocaleString()}`
+      : "";
+    savedNoteStatusText.textContent = "";
+
+    markSavedTabReady("exact", hasExact);
+    markSavedTabReady("mindmap", hasMindmap);
+
+    savedModeTabs.forEach((tab) => {
+      const isMatch = tab.getAttribute("data-saved-mode") === defaultMode;
+      tab.classList.toggle("active", isMatch);
+    });
+
+    showSavedNoteView();
+    renderSavedNoteTab(defaultMode);
     await loadSavedNotes();
   } catch (err) {
-    console.error("loadNoteIntoWorkspace error:", err);
+    console.error("openSavedNote error:", err);
     statusText.textContent = `Note open karne mein error: ${err.message}`;
   }
 }
 
 newNoteBtn.addEventListener("click", () => {
   try {
-    activeNoteId = null;
     activeSourceMeta = { sourceType: "image", sourceRef: "" };
+    currentYoutubeMeta = { url: "", videoId: "", title: "", thumbnailUrl: "" };
     pdfMeta = { totalPages: 0, isDigital: false };
     pdfRangeBar.classList.add("hidden");
     progressContainer.classList.add("hidden");
-    tabState = createEmptyTabState();
+    ytPreviewCard.classList.add("hidden");
+    ytManualTranscriptBox.classList.add("hidden");
+    youtubeUrlInput.value = "";
+    ytManualTranscript.value = "";
+    extractorState = createEmptyExtractorState();
     markModeReady("exact", false);
     markModeReady("mindmap", false);
     notesInput.value = "";
     noteTitleInput.value = "";
     noteSubjectInput.value = "";
     noteUnitInput.value = "";
-    saveNoteBtn.textContent = "💾 Save Note";
-    renderTabState(selectedMode);
+    showExtractorView();
+    renderExtractorState(selectedMode);
     loadSavedNotes();
   } catch (err) {
     console.error("newNoteBtn click error:", err);
@@ -1034,6 +1316,7 @@ searchNotesInput.addEventListener("input", () => {
   }
 });
 
+// Extractor Save Button (always creates a new note via POST /notes)
 saveNoteBtn.addEventListener("click", async () => {
   try {
     saveCurrentTabNotes();
@@ -1044,12 +1327,33 @@ saveNoteBtn.addEventListener("click", async () => {
     const unit = noteUnitInput.value.trim() || "Unit 1";
 
     const hasFiles = notesInput.files && notesInput.files.length > 0;
-    const fileNames = hasFiles
+    const isYtSource = activeSourceMeta.sourceType === "youtube" || activeInputSource === "youtube";
+    const fileNames = isYtSource
+      ? (activeSourceMeta.sourceRef || currentYoutubeMeta.url || youtubeUrlInput.value.trim())
+      : hasFiles
       ? Array.from(notesInput.files).map((f) => f.name).join(", ")
       : activeSourceMeta.sourceRef || "";
-    const detectedSourceType = hasFiles
+    const detectedSourceType = isYtSource
+      ? "youtube"
+      : hasFiles
       ? (hasPdfInFiles(notesInput.files) ? "pdf" : "image")
       : (activeSourceMeta.sourceType || "image");
+
+    const exactHtmlToSave =
+      extractorState.exact.hasContent &&
+      extractorState.exact.notesHtml &&
+      !extractorState.exact.notesHtml.includes("empty-state")
+        ? extractorState.exact.notesHtml
+        : "";
+    const mindmapHtmlToSave =
+      extractorState.mindmap.hasContent &&
+      extractorState.mindmap.notesHtml &&
+      !extractorState.mindmap.notesHtml.includes("empty-state")
+        ? extractorState.mindmap.notesHtml
+        : "";
+    const mindmapJsonToSave = extractorState.mindmap.mindmapData
+      ? JSON.stringify(extractorState.mindmap.mindmapData)
+      : "";
 
     const payload = {
       title,
@@ -1057,19 +1361,16 @@ saveNoteBtn.addEventListener("click", async () => {
       unit,
       source_type: detectedSourceType,
       source_ref: fileNames,
-      exact_html: tabState.exact.hasContent ? tabState.exact.notesHtml : "",
-      exact_diagrams: Array.isArray(tabState.exact.diagrams) ? tabState.exact.diagrams : [],
-      mindmap_html: tabState.mindmap.hasContent ? tabState.mindmap.notesHtml : "",
-      mindmap_data: tabState.mindmap.mindmapData || null,
+      exact_html: exactHtmlToSave,
+      exact_diagrams: Array.isArray(extractorState.exact.diagrams) ? extractorState.exact.diagrams : [],
+      mindmap_html: mindmapHtmlToSave,
+      mindmap_json: mindmapJsonToSave,
+      mindmap_data: extractorState.mindmap.mindmapData || null,
     };
 
     saveNoteBtn.disabled = true;
-    const isUpdate = Boolean(activeNoteId);
-    const url = isUpdate ? `${API_BASE}/notes/${activeNoteId}` : `${API_BASE}/notes`;
-    const method = isUpdate ? "PUT" : "POST";
-
-    const res = await fetch(url, {
-      method,
+    const res = await fetch(`${API_BASE}/notes`, {
+      method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
@@ -1078,12 +1379,7 @@ saveNoteBtn.addEventListener("click", async () => {
     const data = await res.json();
     if (data.status === "error") throw new Error(data.message || "Save failed");
 
-    if (!isUpdate && data.id) {
-      activeNoteId = data.id;
-    }
-    saveNoteBtn.textContent = "💾 Update Note";
-    statusText.textContent = isUpdate ? "Note updated in library!" : "Note saved to library!";
-
+    statusText.textContent = "Note saved to library!";
     await loadFolders();
     await loadSavedNotes();
   } catch (err) {
@@ -1094,19 +1390,127 @@ saveNoteBtn.addEventListener("click", async () => {
   }
 });
 
+// Saved Note View Update Button (PUT /notes/{id})
+updateSavedNoteBtn.addEventListener("click", async () => {
+  try {
+    if (!savedNoteState.noteId) return;
+    saveNotesFromElement(savedNotesDisplay, savedNoteState, savedNoteState.activeMode);
+
+    const title = savedNoteTitle.value.trim() || "Untitled Note";
+    const subject = savedNoteSubject.value.trim() || "General";
+    const unit = savedNoteUnit.value.trim() || "Unit 1";
+
+    const exactHtmlToSave =
+      savedNoteState.exact.hasContent &&
+      savedNoteState.exact.notesHtml &&
+      !savedNoteState.exact.notesHtml.includes("empty-state")
+        ? savedNoteState.exact.notesHtml
+        : "";
+    const mindmapHtmlToSave =
+      savedNoteState.mindmap.hasContent &&
+      savedNoteState.mindmap.notesHtml &&
+      !savedNoteState.mindmap.notesHtml.includes("empty-state")
+        ? savedNoteState.mindmap.notesHtml
+        : "";
+    const mindmapJsonToSave = savedNoteState.mindmap.mindmapData
+      ? JSON.stringify(savedNoteState.mindmap.mindmapData)
+      : "";
+
+    const payload = {
+      title,
+      subject,
+      unit,
+      source_type: savedNoteState.sourceType || "image",
+      source_ref: savedNoteState.sourceRef || "",
+      exact_html: exactHtmlToSave,
+      exact_diagrams: Array.isArray(savedNoteState.exact.diagrams) ? savedNoteState.exact.diagrams : [],
+      mindmap_html: mindmapHtmlToSave,
+      mindmap_json: mindmapJsonToSave,
+      mindmap_data: savedNoteState.mindmap.mindmapData || null,
+    };
+
+    updateSavedNoteBtn.disabled = true;
+    const res = await fetch(`${API_BASE}/notes/${savedNoteState.noteId}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+    const data = await res.json();
+    if (data.status === "error") throw new Error(data.message || "Update failed");
+
+    savedNoteTimestamp.textContent = `Updated: ${new Date().toLocaleString()}`;
+    savedNoteStatusText.textContent = "Saved note updated!";
+    await loadFolders();
+    await loadSavedNotes();
+  } catch (err) {
+    console.error("updateSavedNoteBtn click error:", err);
+    savedNoteStatusText.textContent = `Update fail hua: ${err.message}`;
+  } finally {
+    updateSavedNoteBtn.disabled = false;
+  }
+});
+
+// Saved Note View Delete Button
+deleteSavedNoteBtn.addEventListener("click", async () => {
+  try {
+    if (!savedNoteState.noteId) return;
+    if (!confirm("Kya aap is saved note ko delete karna chahte hain?")) return;
+
+    deleteSavedNoteBtn.disabled = true;
+    const res = await fetch(`${API_BASE}/notes/${savedNoteState.noteId}`, { method: "DELETE" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (data.status === "error") throw new Error(data.message || "Delete failed");
+
+    savedNoteState = createEmptySavedNoteState();
+    showExtractorView();
+    await loadFolders();
+    await loadSavedNotes();
+  } catch (err) {
+    console.error("deleteSavedNoteBtn click error:", err);
+    savedNoteStatusText.textContent = `Delete fail hua: ${err.message}`;
+  } finally {
+    deleteSavedNoteBtn.disabled = false;
+  }
+});
+
+// ===== PRINT / PDF EXPORT (SCOPED TO VISIBLE VIEW) =====
 function preparePrintHeader() {
   try {
-    saveCurrentTabNotes();
-    autoSuggestTitle();
-    const title = noteTitleInput.value.trim() || "MockMind Study Note";
-    const subject = noteSubjectInput.value.trim() || "General";
-    const unit = noteUnitInput.value.trim() || "Unit 1";
-    printTitle.textContent = title;
-    printMeta.textContent = `${subject} • ${unit}`;
+    const isSavedVisible = !savedNoteView.classList.contains("hidden");
+    if (isSavedVisible) {
+      saveNotesFromElement(savedNotesDisplay, savedNoteState, savedNoteState.activeMode);
+      document.body.classList.add("printing-saved");
+      document.body.classList.remove("printing-extractor");
 
-    if (selectedMode === "mindmap") {
-      const canvas = visualSlot.querySelector(".mindmap-canvas");
-      if (canvas) drawMindmapConnectors(canvas);
+      const title = savedNoteTitle.value.trim() || "MockMind Study Note";
+      const subject = savedNoteSubject.value.trim() || "General";
+      const unit = savedNoteUnit.value.trim() || "Unit 1";
+      printTitle.textContent = title;
+      printMeta.textContent = `${subject} • ${unit}`;
+
+      if (savedNoteState.activeMode === "mindmap") {
+        const canvas = savedVisualSlot.querySelector(".mindmap-canvas");
+        if (canvas) drawMindmapConnectors(canvas);
+      }
+    } else {
+      saveCurrentTabNotes();
+      autoSuggestTitle();
+      document.body.classList.add("printing-extractor");
+      document.body.classList.remove("printing-saved");
+
+      const title = noteTitleInput.value.trim() || "MockMind Study Note";
+      const subject = noteSubjectInput.value.trim() || "General";
+      const unit = noteUnitInput.value.trim() || "Unit 1";
+      printTitle.textContent = title;
+      printMeta.textContent = `${subject} • ${unit}`;
+
+      if (selectedMode === "mindmap") {
+        const canvas = visualSlot.querySelector(".mindmap-canvas");
+        if (canvas) drawMindmapConnectors(canvas);
+      }
     }
   } catch (err) {
     console.error("preparePrintHeader error:", err);
@@ -1122,11 +1526,28 @@ exportPdfBtn.addEventListener("click", () => {
   }
 });
 
+exportSavedPdfBtn.addEventListener("click", () => {
+  try {
+    preparePrintHeader();
+    window.print();
+  } catch (err) {
+    console.error("exportSavedPdfBtn click error:", err);
+  }
+});
+
 window.addEventListener("beforeprint", () => {
   try {
     preparePrintHeader();
   } catch (err) {
     console.error("beforeprint error:", err);
+  }
+});
+
+window.addEventListener("afterprint", () => {
+  try {
+    document.body.classList.remove("printing-saved", "printing-extractor");
+  } catch (err) {
+    console.error("afterprint error:", err);
   }
 });
 
@@ -1155,8 +1576,9 @@ notesInput.addEventListener("change", async () => {
     const total = Number(data.total_pages || 1);
     pdfMeta = { totalPages: total, isDigital: Boolean(data.is_digital) };
 
-    const typeLabel = pdfMeta.isDigital ? "Digital" : "Scanned";
-    pdfInfoBadge.textContent = `📄 PDF detected: ${total} pages (${typeLabel})`;
+    pdfInfoBadge.textContent = pdfMeta.isDigital
+      ? `📄 Digital PDF: ${total} pages (Fast Mode)`
+      : `📄 Scanned PDF: ${total} pages`;
     pdfStartPage.min = "1";
     pdfStartPage.max = String(total);
     pdfEndPage.min = "1";
@@ -1214,33 +1636,140 @@ stopExtractBtn.addEventListener("click", () => {
   }
 });
 
-// ===== MAIN AI EXTRACTION (CHUNKED PDF + SMART FAST PATH + MINDMAP PARALLEL) =====
-extractBtn.addEventListener("click", async () => {
+// ===== YOUTUBE SOURCE SWITCHER & PREVIEW =====
+sourceTabs.forEach((tab) => {
+  tab.addEventListener("click", () => {
+    try {
+      const src = tab.getAttribute("data-source") || "file";
+      activeInputSource = src;
+      sourceTabs.forEach((t) => t.classList.toggle("active", t === tab));
+      if (src === "youtube") {
+        fileSourcePanel.classList.add("hidden");
+        youtubeSourcePanel.classList.remove("hidden");
+      } else {
+        youtubeSourcePanel.classList.add("hidden");
+        fileSourcePanel.classList.remove("hidden");
+      }
+    } catch (err) {
+      console.error("sourceTab click error:", err);
+    }
+  });
+});
+
+function formatDurationReadable(totalSeconds) {
   try {
-    const files = notesInput.files;
-    if (!files || files.length === 0) {
-      statusText.textContent = "Pehle kam se kam ek photo ya PDF select karein.";
+    const sec = Math.max(0, parseInt(totalSeconds, 10) || 0);
+    if (!sec) return "Duration N/A";
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    const h = Math.floor(m / 60);
+    const remM = m % 60;
+    return h > 0 ? `${h}h ${remM}m` : `${m}m ${s}s`;
+  } catch (err) {
+    return "";
+  }
+}
+
+async function fetchYoutubeInfo() {
+  try {
+    const url = youtubeUrlInput.value.trim();
+    if (!url) {
+      ytPreviewCard.classList.add("hidden");
+      ytManualTranscriptBox.classList.add("hidden");
       return;
     }
 
-    const targetMode = selectedMode;
-    const targetState = tabState[targetMode];
-    const startTime = Date.now();
-    const isPdfUpload = hasPdfInFiles(files);
-    const { startPage, endPage } = isPdfUpload ? getSelectedPageRange() : { startPage: 1, endPage: 0 };
-    const selectedPageCount = isPdfUpload && endPage >= startPage ? endPage - startPage + 1 : 0;
+    fetchYtInfoBtn.disabled = true;
+    fetchYtInfoBtn.textContent = "⏳...";
 
-    activeSourceMeta = {
-      sourceType: isPdfUpload ? "pdf" : "image",
-      sourceRef: Array.from(files).map((f) => f.name).join(", "),
+    const res = await fetch(`${API_BASE}/youtube-info`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+    const data = await res.json();
+    if (data.status === "error") throw new Error(data.message || "YouTube preview fail hua");
+
+    currentYoutubeMeta = {
+      url: data.canonical_url || url,
+      videoId: data.video_id || "",
+      title: data.title || "",
+      thumbnailUrl: data.thumbnail_url || "",
+      transcriptAvailable: Boolean(data.transcript_available),
     };
-    extractBtn.disabled = true;
 
-    let textSec = null;
-    let visualSec = null;
-    let visualDone = false;
-    let pageCount = 0;
-    let sampleNotice = "";
+    ytThumbImg.src = data.thumbnail_url || "";
+    ytVideoTitle.textContent = data.title || "YouTube Lecture";
+    const durStr = formatDurationReadable(data.duration_seconds);
+    ytVideoMeta.textContent = `${data.author || "YouTube"} • ${durStr}${data.language ? ` • ${data.language}` : ""}`;
+
+    if (data.transcript_available) {
+      ytCaptionStatus.textContent = "✓ Captions Ready (Fast Mode)";
+      ytCaptionStatus.className = "yt-caption-pill ready";
+      ytManualTranscriptBox.classList.add("hidden");
+    } else {
+      ytCaptionStatus.textContent = "🎥 AI Direct Watch Mode (No Captions)";
+      ytCaptionStatus.className = "yt-caption-pill direct";
+      ytManualTranscriptBox.classList.add("hidden");
+      if (data.fallback_message) {
+        statusText.textContent = data.fallback_message;
+      }
+    }
+
+    ytPreviewCard.classList.remove("hidden");
+    if (!noteTitleInput.value.trim() && data.title) {
+      noteTitleInput.value = data.title.slice(0, 80);
+    }
+  } catch (err) {
+    console.error("fetchYoutubeInfo error:", err);
+    statusText.textContent = `YouTube Preview Error: ${err.message}`;
+  } finally {
+    fetchYtInfoBtn.disabled = false;
+    fetchYtInfoBtn.textContent = "🔍 Preview";
+  }
+}
+
+fetchYtInfoBtn.addEventListener("click", () => {
+  try {
+    fetchYoutubeInfo();
+  } catch (err) {
+    console.error("fetchYtInfoBtn click error:", err);
+  }
+});
+
+toggleManualTranscriptBtn.addEventListener("click", () => {
+  try {
+    ytManualTranscriptBox.classList.toggle("hidden");
+  } catch (err) {
+    console.error("toggleManualTranscriptBtn click error:", err);
+  }
+});
+
+youtubeUrlInput.addEventListener("input", () => {
+  try {
+    clearTimeout(ytInfoDebounceTimer);
+    const val = youtubeUrlInput.value.trim();
+    if (!val || (!val.includes("youtube.com") && !val.includes("youtu.be"))) return;
+    ytInfoDebounceTimer = setTimeout(() => {
+      try {
+        fetchYoutubeInfo();
+      } catch (err) {
+        console.error("Debounced youtube-info error:", err);
+      }
+    }, 600);
+  } catch (err) {
+    console.error("youtubeUrlInput listener error:", err);
+  }
+});
+
+// ===== MAIN AI EXTRACTION (FILES/PDF + YOUTUBE VIDEO) =====
+extractBtn.addEventListener("click", async () => {
+  try {
+    const targetMode = selectedMode;
+    const targetState = extractorState[targetMode];
+    const startTime = Date.now();
 
     const setTargetStatus = (msg) => {
       try {
@@ -1265,6 +1794,241 @@ extractBtn.addEventListener("click", async () => {
       }
     };
 
+    // ----- YOUTUBE SOURCE BRANCH -----
+    if (activeInputSource === "youtube") {
+      const ytUrl = youtubeUrlInput.value.trim();
+      if (!ytUrl) {
+        statusText.textContent = "Pehle ek valid YouTube lecture URL paste karein.";
+        return;
+      }
+
+      const outputLang = ytLanguageSelect.value || "english";
+      const manualTranscript = ytManualTranscript.value.trim();
+      const canonicalRef = currentYoutubeMeta.url || ytUrl;
+      activeSourceMeta = { sourceType: "youtube", sourceRef: canonicalRef };
+      extractBtn.disabled = true;
+
+      let textSec = null;
+      let visualSec = null;
+      let visualDone = false;
+      let usedMethod = manualTranscript ? "manual" : (currentYoutubeMeta.transcriptAvailable ? "transcript" : "direct_video");
+      const isDirectWatchLikely = !manualTranscript && !currentYoutubeMeta.transcriptAvailable;
+
+      const formatMethodLabel = (m) => {
+        if (m === "direct_video") return "Direct Video Mode";
+        if (m === "manual") return "Manual Transcript";
+        return "Transcript Mode";
+      };
+
+      if (targetMode === "exact") {
+        targetState.hasVisual = false;
+        targetState.diagrams = [];
+        if (selectedMode === "exact") {
+          visualSlot.innerHTML = "";
+          visualSlot.classList.add("hidden");
+        }
+
+        setTargetStatus(
+          isDirectWatchLikely
+            ? "No captions — Gemini is watching the video directly (~15–25s)..."
+            : "YouTube transcript se detailed lecture notes ban rahe hain..."
+        );
+        setTargetNotes('<div class="loading">YouTube lecture analyze ho raha hai...</div>', false);
+
+        try {
+          const res = await fetch(`${API_BASE}/youtube-extract-text`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              url: ytUrl,
+              mode: "exact",
+              output_lang: outputLang,
+              manual_transcript: manualTranscript,
+            }),
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+          const data = await res.json();
+          textSec = ((Date.now() - startTime) / 1000).toFixed(1);
+          if (data.extraction_method) usedMethod = data.extraction_method;
+
+          if (data.status === "error") {
+            setTargetNotes(data.content_html || '<div class="error-state">YouTube notes generation fail hua.</div>', false);
+            if (data.suggest_manual || (data.message && data.message.toLowerCase().includes("caption"))) {
+              ytManualTranscriptBox.classList.remove("hidden");
+            }
+          } else {
+            if (data.canonical_url) {
+              activeSourceMeta.sourceRef = data.canonical_url;
+              currentYoutubeMeta.url = data.canonical_url;
+            }
+            if (!noteTitleInput.value.trim() && data.title) {
+              noteTitleInput.value = data.title.slice(0, 80);
+            }
+            setTargetNotes(data.content_html, true);
+            if (selectedMode === "exact") autoSuggestTitle();
+          }
+        } catch (err) {
+          console.error("YouTube exact extraction error:", err);
+          setTargetNotes(`<div class="error-state">YouTube notes load nahi ho paaye: ${escapeHtml(err.message)}</div>`, false);
+        }
+
+        const totalSec = ((Date.now() - startTime) / 1000).toFixed(1);
+        setTargetStatus(`Complete (${totalSec}s | ${formatMethodLabel(usedMethod)})!`);
+        markModeReady("exact", targetState.hasContent);
+      } else {
+        targetState.hasVisual = false;
+        targetState.mindmapData = null;
+        targetState.visualHtml = "";
+
+        setTargetStatus(
+          isDirectWatchLikely
+            ? "No captions — Gemini is watching the video directly (~15–25s)..."
+            : "YouTube lecture se revision sheet aur mindmap ban raha hai..."
+        );
+        if (selectedMode === "mindmap") {
+          visualSlot.classList.remove("hidden");
+          visualSlot.innerHTML = `
+            <div class="visual-loader">
+              ⏳ YouTube Mindmap ban raha hai...
+              <span>Tab tak niche revision notes kuch hi seconds mein load ho jayenge</span>
+            </div>
+          `;
+        }
+        setTargetNotes('<div class="loading">YouTube lecture analyze ho raha hai...</div>', false);
+
+        const ytTextPromise = (async () => {
+          try {
+            const res = await fetch(`${API_BASE}/youtube-extract-text`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                url: ytUrl,
+                mode: "mindmap",
+                output_lang: outputLang,
+                manual_transcript: manualTranscript,
+              }),
+            });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+            const data = await res.json();
+            textSec = ((Date.now() - startTime) / 1000).toFixed(1);
+            if (data.extraction_method) usedMethod = data.extraction_method;
+
+            if (data.status === "error") {
+              setTargetNotes(data.content_html || '<div class="error-state">YouTube notes fail hua.</div>', false);
+              if (data.suggest_manual) ytManualTranscriptBox.classList.remove("hidden");
+            } else {
+              if (data.canonical_url) {
+                activeSourceMeta.sourceRef = data.canonical_url;
+                currentYoutubeMeta.url = data.canonical_url;
+              }
+              if (!noteTitleInput.value.trim() && data.title) {
+                noteTitleInput.value = data.title.slice(0, 80);
+              }
+              setTargetNotes(data.content_html, true);
+              if (selectedMode === "mindmap") autoSuggestTitle();
+            }
+
+            if (!visualDone) {
+              setTargetStatus(`Revision notes ready (${textSec}s)! Mindmap background mein ban raha hai...`);
+            }
+          } catch (err) {
+            console.error("YouTube mindmap text error:", err);
+            setTargetNotes(`<div class="error-state">YouTube notes load nahi ho paaye: ${escapeHtml(err.message)}</div>`, false);
+          }
+        })();
+
+        const ytVisualPromise = (async () => {
+          try {
+            const res = await fetch(`${API_BASE}/youtube-generate-visual`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                url: ytUrl,
+                mode: "mindmap",
+                output_lang: outputLang,
+                manual_transcript: manualTranscript,
+              }),
+            });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+            const data = await res.json();
+            visualSec = ((Date.now() - startTime) / 1000).toFixed(1);
+            visualDone = true;
+            if (data.extraction_method) usedMethod = data.extraction_method;
+
+            if (data.status === "error") {
+              if (data.suggest_manual) ytManualTranscriptBox.classList.remove("hidden");
+              const errHtml = `<div class="visual-error">Mindmap generate nahi ho paaya: ${escapeHtml(data.message)}</div>`;
+              targetState.hasVisual = true;
+              targetState.mindmapData = null;
+              targetState.visualHtml = errHtml;
+              if (selectedMode === "mindmap") {
+                visualSlot.innerHTML = errHtml;
+                visualSlot.classList.remove("hidden");
+              }
+              return;
+            }
+
+            if (data.visual_type === "mindmap_json" && data.has_visual && data.data) {
+              targetState.hasVisual = true;
+              targetState.hasContent = true;
+              targetState.mindmapData = data.data;
+              targetState.visualHtml = "";
+              if (selectedMode === "mindmap") {
+                renderMindmapFromJson(data.data, visualSlot);
+                autoSuggestTitle();
+              }
+            }
+          } catch (err) {
+            visualDone = true;
+            console.error("YouTube mindmap visual error:", err);
+            const errHtml = `<div class="visual-error">Mindmap load nahi ho paaya: ${escapeHtml(err.message)}</div>`;
+            targetState.hasVisual = true;
+            targetState.mindmapData = null;
+            targetState.visualHtml = errHtml;
+            if (selectedMode === "mindmap") {
+              visualSlot.innerHTML = errHtml;
+              visualSlot.classList.remove("hidden");
+            }
+          }
+        })();
+
+        await Promise.allSettled([ytTextPromise, ytVisualPromise]);
+
+        const totalSec = ((Date.now() - startTime) / 1000).toFixed(1);
+        const timingDetails = textSec ? ` | Notes: ${textSec}s` : "";
+        const visualDetails = visualSec ? ` • Mindmap: ${visualSec}s` : "";
+        setTargetStatus(`Complete (${totalSec}s | ${formatMethodLabel(usedMethod)}${timingDetails}${visualDetails})!`);
+        markModeReady("mindmap", targetState.hasContent);
+      }
+      return;
+    }
+
+    // ----- FILE / PDF SOURCE BRANCH -----
+    const files = notesInput.files;
+    if (!files || files.length === 0) {
+      statusText.textContent = "Pehle kam se kam ek photo ya PDF select karein.";
+      return;
+    }
+
+    const isPdfUpload = hasPdfInFiles(files);
+    const { startPage, endPage } = isPdfUpload ? getSelectedPageRange() : { startPage: 1, endPage: 0 };
+    const selectedPageCount = isPdfUpload && endPage >= startPage ? endPage - startPage + 1 : 0;
+
+    activeSourceMeta = {
+      sourceType: isPdfUpload ? "pdf" : "image",
+      sourceRef: Array.from(files).map((f) => f.name).join(", "),
+    };
+    extractBtn.disabled = true;
+
+    let textSec = null;
+    let visualSec = null;
+    let visualDone = false;
+    let pageCount = 0;
+    let sampleNotice = "";
+
     if (targetMode === "exact") {
       targetState.hasVisual = false;
       targetState.diagrams = [];
@@ -1273,8 +2037,10 @@ extractBtn.addEventListener("click", async () => {
         visualSlot.classList.add("hidden");
       }
 
-      if (isPdfUpload && selectedPageCount > 5) {
-        // CHUNKED LIVE EXECUTION (5 pages per chunk with AbortController)
+      const chunkSize = pdfMeta.isDigital ? 20 : 3;
+      const chunkDelayMs = pdfMeta.isDigital ? 0 : 800;
+
+      if (isPdfUpload && selectedPageCount > 3) {
         isCancelled = false;
         activeAbortController = new AbortController();
 
@@ -1286,18 +2052,21 @@ extractBtn.addEventListener("click", async () => {
 
         progressContainer.classList.remove("hidden");
         progressFill.style.width = "0%";
-        progressText.textContent = `Processing pages ${startPage}–${Math.min(endPage, startPage + 4)} of ${endPage} (0%)...`;
-        setTargetStatus(`Chunked extraction started (pages ${startPage}–${endPage})...`);
+        progressText.textContent = `Processing pages ${startPage}–${Math.min(endPage, startPage + chunkSize - 1)} of ${endPage} (0%)...`;
+        setTargetStatus(
+          pdfMeta.isDigital
+            ? `Fast Digital extraction started (pages ${startPage}–${endPage})...`
+            : `Scanned extraction started (pages ${startPage}–${endPage})...`
+        );
 
-        const CHUNK_SIZE = 5;
         let processedInChunks = 0;
         let totalChunkDiagrams = 0;
 
         try {
-          for (let chunkStart = startPage; chunkStart <= endPage; chunkStart += CHUNK_SIZE) {
+          for (let chunkStart = startPage; chunkStart <= endPage; chunkStart += chunkSize) {
             if (isCancelled) break;
 
-            const chunkEnd = Math.min(endPage, chunkStart + CHUNK_SIZE - 1);
+            const chunkEnd = Math.min(endPage, chunkStart + chunkSize - 1);
             const pctBefore = Math.round((processedInChunks / selectedPageCount) * 100);
             progressFill.style.width = `${pctBefore}%`;
             progressText.textContent = `Processing pages ${chunkStart}–${chunkEnd} of ${endPage} (${pctBefore}%)...`;
@@ -1339,8 +2108,8 @@ extractBtn.addEventListener("click", async () => {
             const pctAfter = Math.round((processedInChunks / selectedPageCount) * 100);
             progressFill.style.width = `${pctAfter}%`;
 
-            if (chunkEnd < endPage && !isCancelled) {
-              await sleepMs(800);
+            if (chunkDelayMs > 0 && chunkEnd < endPage && !isCancelled) {
+              await sleepMs(chunkDelayMs);
             }
           }
         } finally {
@@ -1356,7 +2125,6 @@ extractBtn.addEventListener("click", async () => {
         }
         markModeReady("exact", targetState.hasContent);
       } else {
-        // Single call (images or PDF <= 5 pages)
         setTargetStatus(
           isPdfUpload
             ? "PDF pages convert aur read ho rahe hain..."
@@ -1483,7 +2251,7 @@ extractBtn.addEventListener("click", async () => {
             targetState.mindmapData = data.data;
             targetState.visualHtml = "";
             if (selectedMode === "mindmap") {
-              renderMindmapFromJson(data.data);
+              renderMindmapFromJson(data.data, visualSlot);
               autoSuggestTitle();
             }
           } else {

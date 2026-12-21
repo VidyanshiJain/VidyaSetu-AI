@@ -5,5 +5,7 @@ python-multipart
 google-genai
 pillow
 pymupdf
+youtube-transcript-api
+
 
 

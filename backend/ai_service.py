@@ -58,17 +58,43 @@ def _strip_code_fences(raw_text: str) -> str:
 def _parse_json_safely(raw_text: str) -> dict:
     try:
         cleaned = _strip_code_fences(raw_text)
+        if not cleaned:
+            return {"content_html": "", "has_diagram": False, "diagrams": []}
         try:
-            return json.loads(cleaned)
+            return json.loads(cleaned, strict=False)
         except json.JSONDecodeError:
             # Agar JSON ke aas-paas extra text ho toh sirf { ... } extract karein
             match = re.search(r"\{[\s\S]*\}", cleaned)
-            if not match:
-                raise ValueError("AI response mein valid JSON object nahi mila.")
-            return json.loads(match.group(0))
+            if match:
+                try:
+                    return json.loads(match.group(0), strict=False)
+                except json.JSONDecodeError:
+                    pass
+
+            # Truncated / malformed JSON fallback: regex se content_html nikal lein
+            html_match = re.search(r'"content_html"\s*:\s*"((?:[^"\\]|\\.)*)', cleaned, flags=re.DOTALL)
+            if html_match:
+                extracted_html = (
+                    html_match.group(1)
+                    .replace('\\"', '"')
+                    .replace("\\n", "\n")
+                    .replace("\\t", "\t")
+                    .replace("\\\\", "\\")
+                )
+                return {
+                    "content_html": _strip_code_fences(extracted_html),
+                    "has_diagram": False,
+                    "diagrams": [],
+                }
+
+            return {
+                "content_html": cleaned,
+                "has_diagram": False,
+                "diagrams": [],
+            }
     except Exception as e:
-        print(f"_parse_json_safely error: {e}", flush=True)
-        raise
+        print(f"_parse_json_safely fallback error: {e}", flush=True)
+        return {"content_html": raw_text or "", "has_diagram": False, "diagrams": []}
 
 
 def _call_model_with_fallback(
@@ -82,39 +108,41 @@ def _call_model_with_fallback(
     if client is None:
         raise RuntimeError("Gemini client ready nahi hai. .env mein GEMINI_API_KEY check karein.")
 
+    # Ensure no empty Part.from_bytes or empty strings
+    clean_parts = [p for p in (parts or []) if p is not None and (not isinstance(p, str) or p.strip() != "")]
+    if not clean_parts:
+        raise ValueError(f"[{task_label}] Empty prompt/parts passed to Gemini.")
+
     last_error = None
 
     for model_name in models_to_try:
-        for attempt in range(2):
+        use_thinking = thinking_budget is not None
+        use_json_mime = bool(expect_json)
+        rate_limit_retried = False
+
+        for _attempt in range(4):
             start = time.time()
             try:
-                print(f"[{task_label}] Trying model: {model_name} (attempt {attempt + 1})", flush=True)
+                print(
+                    f"[{task_label}] Trying model: {model_name} "
+                    f"(thinking={use_thinking}, json_mime={use_json_mime})",
+                    flush=True,
+                )
 
                 config_kwargs = {
                     "temperature": 0.2,
                     "max_output_tokens": max_output_tokens,
-                    "thinking_config": types.ThinkingConfig(thinking_budget=thinking_budget),
                 }
-                if expect_json:
+                if use_thinking:
+                    config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=thinking_budget)
+                if use_json_mime:
                     config_kwargs["response_mime_type"] = "application/json"
 
-                try:
-                    response = client.models.generate_content(
-                        model=model_name,
-                        contents=parts,
-                        config=types.GenerateContentConfig(**config_kwargs),
-                    )
-                except Exception as cfg_err:
-                    # Agar kisi model par thinking_config supported na ho toh bina uske retry karein
-                    if "thinking" in str(cfg_err).lower():
-                        config_kwargs.pop("thinking_config", None)
-                        response = client.models.generate_content(
-                            model=model_name,
-                            contents=parts,
-                            config=types.GenerateContentConfig(**config_kwargs),
-                        )
-                    else:
-                        raise
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=clean_parts,
+                    config=types.GenerateContentConfig(**config_kwargs),
+                )
 
                 elapsed = round(time.time() - start, 2)
                 usage = getattr(response, "usage_metadata", None)
@@ -131,11 +159,25 @@ def _call_model_with_fallback(
                 err_str = str(e).upper()
                 print(f"[{task_label}] {model_name} failed after {elapsed}s: {e}", flush=True)
                 last_error = e
+
+                is_bad_request = ("400" in err_str) or ("INVALID_ARGUMENT" in err_str)
                 is_rate_limit = ("429" in err_str) or ("RESOURCE_EXHAUSTED" in err_str)
-                if is_rate_limit and attempt == 0:
+
+                if is_bad_request:
+                    if use_thinking:
+                        use_thinking = False
+                        continue
+                    if use_json_mime:
+                        use_json_mime = False
+                        continue
+                    break
+
+                if is_rate_limit and not rate_limit_retried:
+                    rate_limit_retried = True
                     print(f"[{task_label}] Rate limit (429) hit — waiting 3s before retry...", flush=True)
                     time.sleep(3)
                     continue
+
                 break
 
     raise last_error if last_error else RuntimeError(f"[{task_label}] Saare AI models fail ho gaye.")
@@ -182,6 +224,198 @@ def get_pdf_info(file_bytes: bytes) -> dict:
     finally:
         if doc is not None:
             doc.close()
+
+
+def _point_in_any_bbox(cx: float, cy: float, bboxes: list) -> bool:
+    try:
+        for tx0, ty0, tx1, ty1 in bboxes:
+            if (tx0 - 2) <= cx <= (tx1 + 2) and (ty0 - 2) <= cy <= (ty1 + 2):
+                return True
+        return False
+    except Exception:
+        return False
+
+
+def _extract_digital_page_html(doc, page, page_num: int) -> tuple[str, int]:
+    """Extract tables, structured text, and genuine embedded images locally in reading order."""
+    elements = []
+    img_count = 0
+    table_bboxes = []
+
+    try:
+        # 1) Real HTML Tables (page.find_tables)
+        try:
+            tables_finder = page.find_tables()
+            for tbl in getattr(tables_finder, "tables", []) or []:
+                try:
+                    bbox = getattr(tbl, "bbox", None)
+                    rows = tbl.extract()
+                    if not rows:
+                        continue
+
+                    non_empty = any(
+                        any(str(cell or "").strip() for cell in row)
+                        for row in rows
+                    )
+                    if not non_empty:
+                        continue
+
+                    if bbox and len(bbox) == 4:
+                        table_bboxes.append(tuple(float(v) for v in bbox))
+
+                    thead_cells = "".join(
+                        f"<th>{html.escape(str(c or '').strip()).replace(chr(10), '<br/>')}</th>"
+                        for c in rows[0]
+                    )
+                    tbody_rows = []
+                    for r in rows[1:]:
+                        tds = "".join(
+                            f"<td>{html.escape(str(c or '').strip()).replace(chr(10), '<br/>')}</td>"
+                            for c in r
+                        )
+                        tbody_rows.append(f"<tr>{tds}</tr>")
+
+                    table_html = (
+                        f'<table class="extracted-table">'
+                        f"<thead><tr>{thead_cells}</tr></thead>"
+                        f"<tbody>{''.join(tbody_rows)}</tbody>"
+                        f"</table>"
+                    )
+                    y0 = float(bbox[1]) if bbox else 0.0
+                    elements.append((y0, table_html))
+                except Exception as tbl_err:
+                    print(f"Table parse skipped on page {page_num}: {tbl_err}", flush=True)
+        except Exception as finder_err:
+            print(f"find_tables skipped on page {page_num}: {finder_err}", flush=True)
+
+        # 2) Structured Text Blocks (skipping table regions & isolated footer page numbers)
+        try:
+            page_dict = page.get_text("dict")
+            page_height = float(page.rect.height or 800)
+            for block in page_dict.get("blocks", []):
+                try:
+                    if block.get("type") != 0:
+                        continue
+                    bx0, by0, bx1, by1 = block.get("bbox", (0, 0, 0, 0))
+                    cx, cy = (bx0 + bx1) / 2.0, (by0 + by1) / 2.0
+                    if _point_in_any_bbox(cx, cy, table_bboxes):
+                        continue
+
+                    max_size = 0.0
+                    all_bold = True
+                    plain_parts = []
+                    html_parts = []
+
+                    for line in block.get("lines", []):
+                        line_spans = []
+                        for span in line.get("spans", []):
+                            stxt = span.get("text", "")
+                            if not stxt:
+                                continue
+                            plain_parts.append(stxt)
+                            ssize = float(span.get("size", 11))
+                            sflags = int(span.get("flags", 0))
+                            is_bold = bool(sflags & 16) or ("bold" in str(span.get("font", "")).lower())
+                            if ssize > max_size:
+                                max_size = ssize
+                            if stxt.strip() and not is_bold:
+                                all_bold = False
+                            esc = html.escape(stxt)
+                            line_spans.append(f"<strong>{esc}</strong>" if is_bold else esc)
+                        if line_spans:
+                            html_parts.append("".join(line_spans))
+
+                    plain_text = " ".join("".join(plain_parts).split()).strip()
+                    if not plain_text:
+                        continue
+
+                    if by0 > page_height * 0.88 and re.match(
+                        r"^(?:page\s*)?\d{1,4}$", plain_text, flags=re.IGNORECASE
+                    ):
+                        continue
+
+                    if max_size >= 15.0:
+                        snippet = f"<h2>{html.escape(plain_text)}</h2>"
+                    elif max_size >= 12.2 and all_bold:
+                        snippet = f"<h3>{html.escape(plain_text)}</h3>"
+                    else:
+                        snippet = f"<p>{' '.join(html_parts)}</p>"
+
+                    elements.append((float(by0), snippet))
+                except Exception as blk_err:
+                    print(f"Text block skipped on page {page_num}: {blk_err}", flush=True)
+        except Exception as dict_err:
+            print(f"get_text dict error on page {page_num}: {dict_err}", flush=True)
+
+        # 3) Real Embedded Images & Logos (lowering threshold to 45x45pt / 50x50px for cover logos)
+        try:
+            seen_xrefs = set()
+            for img_info in page.get_image_info(xrefs=True):
+                try:
+                    xref = img_info.get("xref", 0)
+                    if not xref or xref in seen_xrefs:
+                        continue
+                    bbox = img_info.get("bbox", (0, 0, 0, 0))
+                    bw = float(bbox[2] - bbox[0])
+                    bh = float(bbox[3] - bbox[1])
+                    if bw < 45 or bh < 45:
+                        continue
+
+                    seen_xrefs.add(xref)
+                    data_url = None
+
+                    # 1) Try direct doc.extract_image(xref)
+                    try:
+                        extracted = doc.extract_image(xref)
+                        if extracted and extracted.get("image"):
+                            pw = int(extracted.get("width", 0))
+                            ph = int(extracted.get("height", 0))
+                            if pw < 50 or ph < 50:
+                                continue
+                            ext = str(extracted.get("ext", "png")).lower()
+                            has_smask = bool(extracted.get("smask", 0))
+                            if ext in ("png", "jpg", "jpeg", "webp", "gif") and not has_smask:
+                                mime = "image/jpeg" if ext in ("jpg", "jpeg") else f"image/{ext}"
+                                b64 = base64.b64encode(extracted["image"]).decode("utf-8")
+                                data_url = f"data:{mime};base64,{b64}"
+                    except Exception as ext_err:
+                        print(f"extract_image({xref}) fallback to clip on page {page_num}: {ext_err}", flush=True)
+
+                    # 2) Fallback: clip-render exact bbox to PNG if extract_image failed or had smask/unsupported format
+                    if not data_url:
+                        try:
+                            clip_rect = fitz.Rect(bbox) & page.rect
+                            if clip_rect.width >= 45 and clip_rect.height >= 45:
+                                pix = page.get_pixmap(clip=clip_rect, dpi=150, alpha=False)
+                                if pix.width >= 50 and pix.height >= 50:
+                                    png_bytes = pix.tobytes("png")
+                                    b64 = base64.b64encode(png_bytes).decode("utf-8")
+                                    data_url = f"data:image/png;base64,{b64}"
+                        except Exception as clip_err:
+                            print(f"Clip render failed on page {page_num}: {clip_err}", flush=True)
+
+                    # 3) If both failed for a valid-sized image/logo box, insert interactive placeholder
+                    if data_url:
+                        fig_html = build_inline_diagram_html(data_url, f"Figure (Page {page_num})")
+                    else:
+                        fig_html = build_placeholder_box_html(
+                            f"Image / Logo (Page {page_num})",
+                            "Auto-extraction failed — click Upload to add manually",
+                        )
+
+                    if fig_html:
+                        elements.append((float(bbox[1]), fig_html))
+                        img_count += 1
+                except Exception as img_err:
+                    print(f"Embedded image skipped on page {page_num}: {img_err}", flush=True)
+        except Exception as imgs_err:
+            print(f"get_image_info skipped on page {page_num}: {imgs_err}", flush=True)
+
+        elements.sort(key=lambda x: x[0])
+        return "\n".join(el[1] for el in elements), img_count
+    except Exception as e:
+        traceback.print_exc()
+        return f"<p>{html.escape(page.get_text('text') or '')}</p>", 0
 
 
 def extract_pdf_page_range(
@@ -233,14 +467,15 @@ def extract_pdf_page_range(
 
                     for page_num in range(s_page, e_page + 1):
                         page = doc.load_page(page_num - 1)
-                        text = page.get_text("text").strip()
-                        has_visuals = (len(page.get_images()) > 0) or (len(page.get_drawings()) > 15)
+                        raw_text = page.get_text("text").strip()
 
-                        if len(text) > 100 and not has_visuals:
+                        if len(raw_text) >= 60:
+                            page_html, emb_count = _extract_digital_page_html(doc, page, page_num)
                             items.append({
-                                "kind": "digital_text",
+                                "kind": "digital_html",
                                 "page_num": page_num,
-                                "text": text,
+                                "html": page_html,
+                                "image_count": emb_count,
                                 "bytes": None,
                                 "mime_type": None,
                             })
@@ -249,7 +484,8 @@ def extract_pdf_page_range(
                             items.append({
                                 "kind": "image",
                                 "page_num": page_num,
-                                "text": text,
+                                "html": "",
+                                "image_count": 0,
                                 "bytes": png_bytes,
                                 "mime_type": "image/png",
                             })
@@ -267,7 +503,8 @@ def extract_pdf_page_range(
                 items.append({
                     "kind": "image",
                     "page_num": img_counter,
-                    "text": "",
+                    "html": "",
+                    "image_count": 0,
                     "bytes": file_bytes,
                     "mime_type": mime_type,
                 })
@@ -424,11 +661,12 @@ def extract_text_notes(
             total_doc_pages = meta.get("total_pages", len(items))
             show_page_headers = total_doc_pages > 1 or len(items) > 1
 
-            # Group consecutive items of the same kind ('digital_text' up to 8, 'image' up to 3)
+            # Digital pages stay individual (0 API calls); Vision pages batch in groups of 2
             groups = []
             for item in items:
-                max_g = 8 if item["kind"] == "digital_text" else 3
-                if groups and groups[-1][0]["kind"] == item["kind"] and len(groups[-1]) < max_g:
+                if item["kind"] == "digital_html":
+                    groups.append([item])
+                elif groups and groups[-1][0]["kind"] == "image" and len(groups[-1]) < 2:
                     groups[-1].append(item)
                 else:
                     groups.append([item])
@@ -464,34 +702,17 @@ def extract_text_notes(
                 "- Return ONLY raw JSON without markdown code fences."
             )
 
-            digital_prompt_header = (
-                "Format the following extracted PDF text into clean, exact HTML "
-                "(<h1>, <h2>, <p>, <ul>, <li>, <strong>) preserving the exact wording, definitions, and formulas.\n"
-                "Do NOT summarize or omit content. Return ONLY raw HTML without markdown code fences.\n\n"
-            )
-
             for group in groups:
                 p_start = group[0]["page_num"]
                 p_end = group[-1]["page_num"]
                 page_label = f"Page {p_start}" if p_start == p_end else f"Pages {p_start}–{p_end}"
 
                 try:
-                    if group[0]["kind"] == "digital_text":
-                        combined_text = "\n\n".join(
-                            f"--- PAGE {it['page_num']} ---\n{it['text']}" for it in group
-                        )
-                        parts = [digital_prompt_header + combined_text]
-                        raw_text = _call_model_with_fallback(
-                            parts=parts,
-                            models_to_try=["gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-3.5-flash-lite"],
-                            thinking_budget=0,
-                            max_output_tokens=3000,
-                            task_label=f"TEXT_DIGITAL_{p_start}_{p_end}",
-                            expect_json=False,
-                        )
+                    if group[0]["kind"] == "digital_html":
                         if show_page_headers:
                             html_chunks.append(f'<div class="page-divider"><span>{page_label}</span></div>')
-                        html_chunks.append(_strip_code_fences(raw_text))
+                        html_chunks.append(group[0]["html"])
+                        total_diagrams_count += int(group[0].get("image_count", 0))
                     else:
                         batch_files = [(it["bytes"], it["mime_type"]) for it in group]
                         parts = _build_file_parts(batch_files, vision_prompt)
@@ -499,7 +720,7 @@ def extract_text_notes(
                             parts=parts,
                             models_to_try=["gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-3.5-flash-lite"],
                             thinking_budget=0,
-                            max_output_tokens=3000,
+                            max_output_tokens=4096,
                             task_label=f"TEXT_EXACT_BBOX_{p_start}_{p_end}",
                             expect_json=True,
                         )
@@ -540,7 +761,7 @@ def extract_text_notes(
 
                         batch_cropped = crop_and_clean_diagrams(batch_files, batch_diagram_meta)
                         total_diagrams_count += len(batch_cropped)
-                        batch_html = inject_diagrams_inline(batch_html, batch_cropped)
+                        batch_html = inject_diagrams_inline(batch_html, batch_cropped, batch_diagram_meta)
                         html_chunks.append(batch_html)
                 except Exception as batch_err:
                     print(f"Batch {page_label} failed: {batch_err}", flush=True)
@@ -681,11 +902,46 @@ def build_inline_diagram_html(image_data_url: str, caption: str) -> str:
         return ""
 
 
-def inject_diagrams_inline(content_html: str, cropped_diagrams: list) -> str:
-    """Replace [[DIAGRAM_{id}]] tokens inline with <figure> cards and clean stray tokens."""
+def build_placeholder_box_html(
+    label: str = "Logo / Image Placeholder",
+    reason: str = "Could not extract visual",
+) -> str:
+    """Build a clean non-editable interactive placeholder card when visual extraction fails."""
+    try:
+        escaped_label = html.escape(str(label or "Logo / Image Placeholder"), quote=True)
+        escaped_reason = html.escape(str(reason or "Could not extract visual"), quote=True)
+        return (
+            f'<figure class="inline-placeholder-card" contenteditable="false">\n'
+            f'  <div class="inline-placeholder-body">\n'
+            f'    <span class="placeholder-icon">🖼️</span>\n'
+            f'    <strong class="placeholder-title">{escaped_label}</strong>\n'
+            f'    <span class="placeholder-sub">{escaped_reason}</span>\n'
+            f'    <div class="placeholder-actions">\n'
+            f'      <button type="button" class="placeholder-replace-btn">⬆ Upload Image</button>\n'
+            f'      <button type="button" class="placeholder-remove-btn" title="Remove placeholder">✕ Remove</button>\n'
+            f'    </div>\n'
+            f'  </div>\n'
+            f'</figure>'
+        )
+    except Exception as e:
+        print(f"build_placeholder_box_html error: {e}", flush=True)
+        return ""
+
+
+def inject_diagrams_inline(
+    content_html: str,
+    cropped_diagrams: list,
+    expected_diagrams_meta: list = None,
+) -> str:
+    """Replace [[DIAGRAM_{id}]] tokens inline with <figure> cards or placeholder boxes on crop failure."""
     try:
         result_html = str(content_html or "")
         unplaced_cards = []
+        caption_by_id = {}
+
+        for meta_item in expected_diagrams_meta or []:
+            if isinstance(meta_item, dict) and meta_item.get("id") is not None:
+                caption_by_id[str(meta_item["id"])] = str(meta_item.get("caption") or "Diagram / Logo Placeholder")
 
         for diag in cropped_diagrams or []:
             try:
@@ -712,10 +968,10 @@ def inject_diagrams_inline(content_html: str, cropped_diagrams: list) -> str:
                 print(f"inject_diagrams_inline item error: {item_err}", flush=True)
                 continue
 
-        # Remove any stray/unmatched [[DIAGRAM_...]] placeholders
+        # Replace any remaining [[DIAGRAM_{id}]] tokens (whose crop failed) with an interactive placeholder box
         result_html = re.sub(
-            r"<p[^>]*>\s*\[\[DIAGRAM_[^\]]+\]\]\s*</p>|\[\[DIAGRAM_[^\]]+\]\]",
-            "",
+            r"<p[^>]*>\s*\[\[DIAGRAM_([^\]]+)\]\]\s*</p>|\[\[DIAGRAM_([^\]]+)\]\]",
+            lambda m: _replace_failed_token_groups(m, caption_by_id),
             result_html,
         )
 
@@ -727,6 +983,15 @@ def inject_diagrams_inline(content_html: str, cropped_diagrams: list) -> str:
         print(f"inject_diagrams_inline error: {e}", flush=True)
         traceback.print_exc()
         return content_html or ""
+
+
+def _replace_failed_token_groups(match_obj, caption_by_id: dict) -> str:
+    try:
+        tok_id = match_obj.group(1) or match_obj.group(2) or ""
+        cap = caption_by_id.get(tok_id, "Diagram / Logo Placeholder")
+        return build_placeholder_box_html(cap, "Auto-crop unavailable")
+    except Exception:
+        return build_placeholder_box_html("Diagram / Logo Placeholder", "Auto-crop unavailable")
 
 
 # ================= CALL 2A: FAST MINDMAP JSON =================

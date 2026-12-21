@@ -61,27 +61,84 @@
           </div>
         </div>
 
-        <div class="upload-section">
-          <label class="section-label">1. Upload Handwritten Notes / PDF</label>
-          <div class="upload-box">
-            <input type="file" id="notesInput" accept="image/*,.pdf" multiple />
-          </div>
-
-          <div id="pdfRangeBar" class="pdf-range-bar hidden">
-            <span id="pdfInfoBadge" class="pdf-info-badge">📄 PDF detected</span>
-            <div class="pdf-range-inputs">
-              <label for="pdfStartPage">From</label>
-              <input type="number" id="pdfStartPage" min="1" value="1" />
-              <label for="pdfEndPage">To</label>
-              <input type="number" id="pdfEndPage" min="1" value="1" />
-            </div>
-            <div class="pdf-presets">
-              <button type="button" id="presetAllBtn" class="btn-preset">All Pages</button>
-              <button type="button" id="presetFirst15Btn" class="btn-preset">First 15</button>
-              <button type="button" id="presetNext15Btn" class="btn-preset">Next 15</button>
-            </div>
-          </div>
+        <!-- PRINT-ONLY HEADER (Shared by active view) -->
+        <div id="printHeader" class="print-only-header">
+          <h1 id="printTitle">MockMind Study Note</h1>
+          <div id="printMeta" class="print-meta"></div>
         </div>
+
+        <!-- VIEW 1: EXTRACTOR WORKSPACE -->
+        <div id="extractorView">
+          <div class="upload-section">
+            <label class="section-label">1. Choose Study Source</label>
+            <div class="source-switcher">
+              <button type="button" class="source-tab active" data-source="file">📄 Files / PDF</button>
+              <button type="button" class="source-tab" data-source="youtube">▶️ YouTube Video</button>
+            </div>
+
+            <div id="fileSourcePanel">
+              <div class="upload-box">
+                <input type="file" id="notesInput" accept="image/*,.pdf" multiple />
+              </div>
+
+              <div id="pdfRangeBar" class="pdf-range-bar hidden">
+                <span id="pdfInfoBadge" class="pdf-info-badge">📄 PDF detected</span>
+                <div class="pdf-range-inputs">
+                  <label for="pdfStartPage">From</label>
+                  <input type="number" id="pdfStartPage" min="1" value="1" />
+                  <label for="pdfEndPage">To</label>
+                  <input type="number" id="pdfEndPage" min="1" value="1" />
+                </div>
+                <div class="pdf-presets">
+                  <button type="button" id="presetAllBtn" class="btn-preset">All Pages</button>
+                  <button type="button" id="presetFirst15Btn" class="btn-preset">First 15</button>
+                  <button type="button" id="presetNext15Btn" class="btn-preset">Next 15</button>
+                </div>
+              </div>
+            </div>
+
+            <div id="youtubeSourcePanel" class="youtube-source-panel hidden">
+              <div class="yt-input-row">
+                <input
+                  type="text"
+                  id="youtubeUrlInput"
+                  class="yt-url-input"
+                  placeholder="Paste YouTube lecture link (e.g., https://youtu.be/...)"
+                />
+                <button type="button" id="fetchYtInfoBtn" class="btn-yt-preview">🔍 Preview</button>
+                <select id="ytLanguageSelect" class="yt-lang-select" aria-label="Output Language">
+                  <option value="english">English (Exam Ready)</option>
+                  <option value="hinglish">Hinglish (Easy Revision)</option>
+                  <option value="auto">Same as Video</option>
+                </select>
+              </div>
+
+              <div id="ytPreviewCard" class="yt-preview-card hidden">
+                <img id="ytThumbImg" class="yt-thumb-img" src="" alt="YouTube Video Thumbnail" />
+                <div class="yt-preview-info">
+                  <strong id="ytVideoTitle" class="yt-video-title">Video Title</strong>
+                  <div id="ytVideoMeta" class="yt-video-meta">Channel • Duration</div>
+                  <div class="yt-status-row">
+                    <span id="ytCaptionStatus" class="yt-caption-pill">✓ Captions Ready (Fast Mode)</span>
+                    <button type="button" id="toggleManualTranscriptBtn" class="btn-yt-manual-toggle">
+                      Or paste transcript manually
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="ytManualTranscriptBox" class="yt-manual-box hidden">
+                <label for="ytManualTranscript">
+                  ⚠️ Is video ke automatic captions unavailable hain. Agar aapke paas transcript/notes text hai toh niche paste karein:
+                </label>
+                <textarea
+                  id="ytManualTranscript"
+                  rows="4"
+                  placeholder="Paste lecture transcript or video description text here..."
+                ></textarea>
+              </div>
+            </div>
+          </div>
 
         <div class="mode-section">
           <label class="section-label">2. Choose Feature Mode</label>
@@ -147,12 +204,6 @@
           <button type="button" id="exportPdfBtn" class="btn-export-pdf">📄 Export PDF</button>
         </div>
 
-        <!-- PRINT-ONLY HEADER -->
-        <div id="printHeader" class="print-only-header">
-          <h1 id="printTitle">MockMind Study Note</h1>
-          <div id="printMeta" class="print-meta"></div>
-        </div>
-
         <h3 class="output-heading">
           Output (Niche notes par seedhe click karke edit kar sakte hain)
         </h3>
@@ -167,6 +218,73 @@
             </div>
           </div>
         </div>
+        </div><!-- /#extractorView -->
+
+        <!-- VIEW 2: DEDICATED SAVED NOTE VIEW -->
+        <div id="savedNoteView" class="saved-note-view hidden">
+          <div class="saved-note-topbar">
+            <button type="button" id="backToExtractorBtn" class="btn-back-extractor">
+              ← Back to Extractor
+            </button>
+            <div class="saved-note-badges">
+              <span id="savedNoteSourceBadge" class="saved-source-badge">🖼️ Image</span>
+              <a
+                id="savedNoteWatchLink"
+                class="btn-watch-lecture hidden"
+                href="#"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Watch Lecture ↗
+              </a>
+              <span id="savedNoteTimestamp" class="saved-timestamp"></span>
+            </div>
+          </div>
+
+          <div class="save-export-toolbar saved-note-toolbar">
+            <input
+              type="text"
+              id="savedNoteTitle"
+              class="toolbar-title-input"
+              placeholder="Note Title"
+            />
+            <input
+              type="text"
+              id="savedNoteSubject"
+              class="toolbar-meta-input"
+              list="subjectDatalist"
+              placeholder="Subject"
+            />
+            <input
+              type="text"
+              id="savedNoteUnit"
+              class="toolbar-meta-input"
+              list="unitDatalist"
+              placeholder="Unit"
+            />
+            <button type="button" id="updateSavedNoteBtn" class="btn-save-note">💾 Update Note</button>
+            <button type="button" id="exportSavedPdfBtn" class="btn-export-pdf">📄 Export PDF</button>
+            <button type="button" id="deleteSavedNoteBtn" class="btn-delete-saved">🗑️ Delete</button>
+          </div>
+
+          <p id="savedNoteStatusText" class="saved-note-status"></p>
+
+          <div class="saved-note-tabs" role="tablist" aria-label="Saved Note Mode Tabs">
+            <button type="button" class="saved-mode-tab active" data-saved-mode="exact" role="tab">
+              📝 Exact Notes
+              <span class="saved-tab-badge hidden">✓ Ready</span>
+            </button>
+            <button type="button" class="saved-mode-tab" data-saved-mode="mindmap" role="tab">
+              🧠 Mindmap & Summary
+              <span class="saved-tab-badge hidden">✓ Ready</span>
+            </button>
+          </div>
+
+          <div class="output-wrapper">
+            <div id="savedVisualSlot" class="visual-slot hidden" contenteditable="false"></div>
+            <div id="savedNotesDisplay" class="notes-content-box" contenteditable="true"></div>
+          </div>
+        </div><!-- /#savedNoteView -->
       </div>
     </main>
   </div>

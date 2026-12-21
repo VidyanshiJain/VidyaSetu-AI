@@ -58,6 +58,30 @@ def init_db() -> None:
                 )
                 """
             )
+            # Safe migration for older mockmind.db files
+            try:
+                folder_cols = {
+                    row["name"]
+                    for row in conn.execute("PRAGMA table_info(folders)").fetchall()
+                }
+                if "user_id" not in folder_cols:
+                    conn.execute("ALTER TABLE folders ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1")
+            except Exception as f_mig_err:
+                print(f"Folders table migration check error: {f_mig_err}", flush=True)
+
+            try:
+                cols = {
+                    row["name"]
+                    for row in conn.execute("PRAGMA table_info(notes)").fetchall()
+                }
+                if "mindmap_html" not in cols:
+                    conn.execute("ALTER TABLE notes ADD COLUMN mindmap_html TEXT DEFAULT ''")
+                if "mindmap_json" not in cols:
+                    conn.execute("ALTER TABLE notes ADD COLUMN mindmap_json TEXT DEFAULT ''")
+                if "user_id" not in cols:
+                    conn.execute("ALTER TABLE notes ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1")
+            except Exception as mig_err:
+                print(f"Notes table migration check error: {mig_err}", flush=True)
             conn.commit()
     except Exception as e:
         traceback.print_exc()
@@ -125,14 +149,21 @@ def _serialize_diagrams(payload: dict) -> str:
 
 def _serialize_mindmap(payload: dict) -> str:
     try:
-        if "mindmap_data" in payload and payload["mindmap_data"] is not None:
-            if isinstance(payload["mindmap_data"], dict):
-                return json.dumps(payload["mindmap_data"])
-            return str(payload["mindmap_data"])
-        raw = payload.get("mindmap_json", "")
-        if isinstance(raw, dict):
-            return json.dumps(raw)
-        return str(raw or "")
+        raw_json = payload.get("mindmap_json")
+        if raw_json is not None and raw_json != "":
+            if isinstance(raw_json, (dict, list)):
+                return json.dumps(raw_json)
+            if isinstance(raw_json, str) and raw_json.strip():
+                return raw_json.strip()
+
+        raw_data = payload.get("mindmap_data")
+        if raw_data is not None and raw_data != "":
+            if isinstance(raw_data, (dict, list)):
+                return json.dumps(raw_data)
+            if isinstance(raw_data, str) and raw_data.strip():
+                return raw_data.strip()
+
+        return ""
     except Exception as e:
         print(f"_serialize_mindmap error: {e}", flush=True)
         return ""

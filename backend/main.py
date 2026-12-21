@@ -1,5 +1,5 @@
 import traceback
-from typing import Any, Optional
+from typing import Any, Optional, Union
 from fastapi import FastAPI, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -18,6 +18,15 @@ from backend.database import (
     list_notes,
     get_note_by_id,
     delete_note,
+)
+from backend.youtube_service import (
+    extract_video_id,
+    fetch_youtube_metadata,
+    fetch_youtube_transcript,
+    extract_youtube_notes,
+    generate_youtube_mindmap_json,
+    extract_youtube_notes_from_video_url,
+    generate_youtube_mindmap_from_video_url,
 )
 
 app = FastAPI(title="MockMind API")
@@ -39,10 +48,22 @@ class NotePayload(BaseModel):
     unit: str = "Unit 1"
     source_type: str = "image"
     source_ref: str = ""
-    exact_html: str = ""
+    exact_html: Optional[str] = ""
     exact_diagrams: list[Any] = []
-    mindmap_html: str = ""
-    mindmap_data: Optional[dict[str, Any]] = None
+    mindmap_html: Optional[str] = ""
+    mindmap_json: Optional[Union[str, dict[str, Any], list[Any]]] = ""
+    mindmap_data: Optional[Union[str, dict[str, Any], list[Any]]] = None
+
+
+class YouTubeUrlRequest(BaseModel):
+    url: str
+
+
+class YouTubeExtractRequest(BaseModel):
+    url: str
+    mode: str = "exact"
+    output_lang: str = "english"
+    manual_transcript: Optional[str] = ""
 
 app.add_middleware(
     CORSMiddleware,
@@ -64,6 +85,146 @@ def test_connection():
         return {"status": "error", "message": str(e)}
 
 
+# ================= PHASE 5: YOUTUBE VIDEO-TO-NOTES =================
+@app.post("/youtube-info")
+def youtube_info_endpoint(payload: YouTubeUrlRequest):
+    try:
+        meta = fetch_youtube_metadata(payload.url)
+        transcript_available = False
+        duration_seconds = 0
+        language = ""
+        fallback_mode = ""
+        fallback_message = ""
+
+        try:
+            tr = fetch_youtube_transcript(meta["video_id"])
+            transcript_available = True
+            duration_seconds = tr.get("duration_seconds", 0)
+            language = tr.get("language", "")
+        except Exception:
+            transcript_available = False
+            fallback_mode = "direct_video"
+            fallback_message = (
+                "No captions found — AI will watch the video directly "
+                "(public videos up to ~45 min, takes ~15–25s)."
+            )
+
+        return {
+            "status": "success",
+            "video_id": meta["video_id"],
+            "title": meta["title"],
+            "author": meta["author"],
+            "thumbnail_url": meta["thumbnail_url"],
+            "canonical_url": meta["canonical_url"],
+            "transcript_available": transcript_available,
+            "duration_seconds": duration_seconds,
+            "language": language,
+            "fallback_mode": fallback_mode,
+            "fallback_message": fallback_message,
+        }
+    except Exception as e:
+        traceback.print_exc()
+        return {"status": "error", "message": str(e)}
+
+
+@app.post("/youtube-extract-text")
+def youtube_extract_text_endpoint(payload: YouTubeExtractRequest):
+    try:
+        meta = fetch_youtube_metadata(payload.url)
+        video_id = meta["video_id"]
+        manual_text = (payload.manual_transcript or "").strip()
+
+        if manual_text:
+            extraction_method = "manual"
+            content_html = extract_youtube_notes(
+                video_id=video_id,
+                transcript_text=manual_text[:75000],
+                mode=payload.mode,
+                output_lang=payload.output_lang,
+            )
+        else:
+            try:
+                tr = fetch_youtube_transcript(video_id)
+                extraction_method = "transcript"
+                content_html = extract_youtube_notes(
+                    video_id=video_id,
+                    transcript_text=tr["transcript_text"],
+                    mode=payload.mode,
+                    output_lang=payload.output_lang,
+                )
+            except Exception as tr_err:
+                print(f"Transcript unavailable for {video_id}, falling back to direct video: {tr_err}", flush=True)
+                extraction_method = "direct_video"
+                content_html = extract_youtube_notes_from_video_url(
+                    video_id=video_id,
+                    mode=payload.mode,
+                    output_lang=payload.output_lang,
+                )
+
+        return {
+            "status": "success",
+            "mode": payload.mode,
+            "extraction_method": extraction_method,
+            "title": meta["title"],
+            "video_id": video_id,
+            "canonical_url": meta["canonical_url"],
+            "content_html": content_html,
+        }
+    except Exception as e:
+        traceback.print_exc()
+        return {
+            "status": "error",
+            "suggest_manual": True,
+            "content_html": f"<p style='color:#dc2626;'><strong>YouTube Extraction Error:</strong> {str(e)}</p>",
+            "message": str(e),
+        }
+
+
+@app.post("/youtube-generate-visual")
+def youtube_generate_visual_endpoint(payload: YouTubeExtractRequest):
+    try:
+        video_id = extract_video_id(payload.url)
+        manual_text = (payload.manual_transcript or "").strip()
+
+        if manual_text:
+            extraction_method = "manual"
+            mindmap_data = generate_youtube_mindmap_json(
+                transcript_text=manual_text[:75000],
+                output_lang=payload.output_lang,
+            )
+        else:
+            try:
+                tr = fetch_youtube_transcript(video_id)
+                extraction_method = "transcript"
+                mindmap_data = generate_youtube_mindmap_json(
+                    transcript_text=tr["transcript_text"],
+                    output_lang=payload.output_lang,
+                )
+            except Exception as tr_err:
+                print(f"Transcript unavailable for Mindmap {video_id}, falling back to direct video: {tr_err}", flush=True)
+                extraction_method = "direct_video"
+                mindmap_data = generate_youtube_mindmap_from_video_url(
+                    video_id=video_id,
+                    output_lang=payload.output_lang,
+                )
+
+        return {
+            "status": "success",
+            "visual_type": "mindmap_json",
+            "has_visual": True,
+            "extraction_method": extraction_method,
+            "data": mindmap_data,
+        }
+    except Exception as e:
+        traceback.print_exc()
+        return {
+            "status": "error",
+            "has_visual": False,
+            "suggest_manual": True,
+            "message": str(e),
+        }
+
+
 @app.get("/test-ai")
 def check_ai():
     try:
@@ -74,6 +235,146 @@ def check_ai():
     except Exception as e:
         traceback.print_exc()
         return {"status": "error", "message": str(e)}
+
+
+# ================= PHASE 5: YOUTUBE VIDEO-TO-NOTES =================
+@app.post("/youtube-info")
+def youtube_info_endpoint(payload: YouTubeUrlRequest):
+    try:
+        meta = fetch_youtube_metadata(payload.url)
+        transcript_available = False
+        duration_seconds = 0
+        language = ""
+        fallback_mode = ""
+        fallback_message = ""
+
+        try:
+            tr = fetch_youtube_transcript(meta["video_id"])
+            transcript_available = True
+            duration_seconds = tr.get("duration_seconds", 0)
+            language = tr.get("language", "")
+        except Exception:
+            transcript_available = False
+            fallback_mode = "direct_video"
+            fallback_message = (
+                "No captions found — AI will watch the video directly "
+                "(public videos up to ~45 min, takes ~15–25s)."
+            )
+
+        return {
+            "status": "success",
+            "video_id": meta["video_id"],
+            "title": meta["title"],
+            "author": meta["author"],
+            "thumbnail_url": meta["thumbnail_url"],
+            "canonical_url": meta["canonical_url"],
+            "transcript_available": transcript_available,
+            "duration_seconds": duration_seconds,
+            "language": language,
+            "fallback_mode": fallback_mode,
+            "fallback_message": fallback_message,
+        }
+    except Exception as e:
+        traceback.print_exc()
+        return {"status": "error", "message": str(e)}
+
+
+@app.post("/youtube-extract-text")
+def youtube_extract_text_endpoint(payload: YouTubeExtractRequest):
+    try:
+        meta = fetch_youtube_metadata(payload.url)
+        video_id = meta["video_id"]
+        manual_text = (payload.manual_transcript or "").strip()
+
+        if manual_text:
+            extraction_method = "manual"
+            content_html = extract_youtube_notes(
+                video_id=video_id,
+                transcript_text=manual_text[:75000],
+                mode=payload.mode,
+                output_lang=payload.output_lang,
+            )
+        else:
+            try:
+                tr = fetch_youtube_transcript(video_id)
+                extraction_method = "transcript"
+                content_html = extract_youtube_notes(
+                    video_id=video_id,
+                    transcript_text=tr["transcript_text"],
+                    mode=payload.mode,
+                    output_lang=payload.output_lang,
+                )
+            except Exception as tr_err:
+                print(f"Transcript unavailable for {video_id}, falling back to direct video: {tr_err}", flush=True)
+                extraction_method = "direct_video"
+                content_html = extract_youtube_notes_from_video_url(
+                    video_id=video_id,
+                    mode=payload.mode,
+                    output_lang=payload.output_lang,
+                )
+
+        return {
+            "status": "success",
+            "mode": payload.mode,
+            "extraction_method": extraction_method,
+            "title": meta["title"],
+            "video_id": video_id,
+            "canonical_url": meta["canonical_url"],
+            "content_html": content_html,
+        }
+    except Exception as e:
+        traceback.print_exc()
+        return {
+            "status": "error",
+            "suggest_manual": True,
+            "content_html": f"<p style='color:#dc2626;'><strong>YouTube Extraction Error:</strong> {str(e)}</p>",
+            "message": str(e),
+        }
+
+
+@app.post("/youtube-generate-visual")
+def youtube_generate_visual_endpoint(payload: YouTubeExtractRequest):
+    try:
+        video_id = extract_video_id(payload.url)
+        manual_text = (payload.manual_transcript or "").strip()
+
+        if manual_text:
+            extraction_method = "manual"
+            mindmap_data = generate_youtube_mindmap_json(
+                transcript_text=manual_text[:75000],
+                output_lang=payload.output_lang,
+            )
+        else:
+            try:
+                tr = fetch_youtube_transcript(video_id)
+                extraction_method = "transcript"
+                mindmap_data = generate_youtube_mindmap_json(
+                    transcript_text=tr["transcript_text"],
+                    output_lang=payload.output_lang,
+                )
+            except Exception as tr_err:
+                print(f"Transcript unavailable for Mindmap {video_id}, falling back to direct video: {tr_err}", flush=True)
+                extraction_method = "direct_video"
+                mindmap_data = generate_youtube_mindmap_from_video_url(
+                    video_id=video_id,
+                    output_lang=payload.output_lang,
+                )
+
+        return {
+            "status": "success",
+            "visual_type": "mindmap_json",
+            "has_visual": True,
+            "extraction_method": extraction_method,
+            "data": mindmap_data,
+        }
+    except Exception as e:
+        traceback.print_exc()
+        return {
+            "status": "error",
+            "has_visual": False,
+            "suggest_manual": True,
+            "message": str(e),
+        }
 
 
 @app.post("/pdf-info")
@@ -217,6 +518,146 @@ def create_folder_endpoint(payload: FolderCreate):
         return {"status": "error", "message": str(e)}
 
 
+# ================= PHASE 5: YOUTUBE VIDEO-TO-NOTES =================
+@app.post("/youtube-info")
+def youtube_info_endpoint(payload: YouTubeUrlRequest):
+    try:
+        meta = fetch_youtube_metadata(payload.url)
+        transcript_available = False
+        duration_seconds = 0
+        language = ""
+        fallback_mode = ""
+        fallback_message = ""
+
+        try:
+            tr = fetch_youtube_transcript(meta["video_id"])
+            transcript_available = True
+            duration_seconds = tr.get("duration_seconds", 0)
+            language = tr.get("language", "")
+        except Exception:
+            transcript_available = False
+            fallback_mode = "direct_video"
+            fallback_message = (
+                "No captions found — AI will watch the video directly "
+                "(public videos up to ~45 min, takes ~15–25s)."
+            )
+
+        return {
+            "status": "success",
+            "video_id": meta["video_id"],
+            "title": meta["title"],
+            "author": meta["author"],
+            "thumbnail_url": meta["thumbnail_url"],
+            "canonical_url": meta["canonical_url"],
+            "transcript_available": transcript_available,
+            "duration_seconds": duration_seconds,
+            "language": language,
+            "fallback_mode": fallback_mode,
+            "fallback_message": fallback_message,
+        }
+    except Exception as e:
+        traceback.print_exc()
+        return {"status": "error", "message": str(e)}
+
+
+@app.post("/youtube-extract-text")
+def youtube_extract_text_endpoint(payload: YouTubeExtractRequest):
+    try:
+        meta = fetch_youtube_metadata(payload.url)
+        video_id = meta["video_id"]
+        manual_text = (payload.manual_transcript or "").strip()
+
+        if manual_text:
+            extraction_method = "manual"
+            content_html = extract_youtube_notes(
+                video_id=video_id,
+                transcript_text=manual_text[:75000],
+                mode=payload.mode,
+                output_lang=payload.output_lang,
+            )
+        else:
+            try:
+                tr = fetch_youtube_transcript(video_id)
+                extraction_method = "transcript"
+                content_html = extract_youtube_notes(
+                    video_id=video_id,
+                    transcript_text=tr["transcript_text"],
+                    mode=payload.mode,
+                    output_lang=payload.output_lang,
+                )
+            except Exception as tr_err:
+                print(f"Transcript unavailable for {video_id}, falling back to direct video: {tr_err}", flush=True)
+                extraction_method = "direct_video"
+                content_html = extract_youtube_notes_from_video_url(
+                    video_id=video_id,
+                    mode=payload.mode,
+                    output_lang=payload.output_lang,
+                )
+
+        return {
+            "status": "success",
+            "mode": payload.mode,
+            "extraction_method": extraction_method,
+            "title": meta["title"],
+            "video_id": video_id,
+            "canonical_url": meta["canonical_url"],
+            "content_html": content_html,
+        }
+    except Exception as e:
+        traceback.print_exc()
+        return {
+            "status": "error",
+            "suggest_manual": True,
+            "content_html": f"<p style='color:#dc2626;'><strong>YouTube Extraction Error:</strong> {str(e)}</p>",
+            "message": str(e),
+        }
+
+
+@app.post("/youtube-generate-visual")
+def youtube_generate_visual_endpoint(payload: YouTubeExtractRequest):
+    try:
+        video_id = extract_video_id(payload.url)
+        manual_text = (payload.manual_transcript or "").strip()
+
+        if manual_text:
+            extraction_method = "manual"
+            mindmap_data = generate_youtube_mindmap_json(
+                transcript_text=manual_text[:75000],
+                output_lang=payload.output_lang,
+            )
+        else:
+            try:
+                tr = fetch_youtube_transcript(video_id)
+                extraction_method = "transcript"
+                mindmap_data = generate_youtube_mindmap_json(
+                    transcript_text=tr["transcript_text"],
+                    output_lang=payload.output_lang,
+                )
+            except Exception as tr_err:
+                print(f"Transcript unavailable for Mindmap {video_id}, falling back to direct video: {tr_err}", flush=True)
+                extraction_method = "direct_video"
+                mindmap_data = generate_youtube_mindmap_from_video_url(
+                    video_id=video_id,
+                    output_lang=payload.output_lang,
+                )
+
+        return {
+            "status": "success",
+            "visual_type": "mindmap_json",
+            "has_visual": True,
+            "extraction_method": extraction_method,
+            "data": mindmap_data,
+        }
+    except Exception as e:
+        traceback.print_exc()
+        return {
+            "status": "error",
+            "has_visual": False,
+            "suggest_manual": True,
+            "message": str(e),
+        }
+
+
 @app.get("/notes")
 def list_notes_endpoint(
     subject: Optional[str] = None,
@@ -243,6 +684,146 @@ def get_note_endpoint(note_id: int):
         return {"status": "error", "message": str(e)}
 
 
+# ================= PHASE 5: YOUTUBE VIDEO-TO-NOTES =================
+@app.post("/youtube-info")
+def youtube_info_endpoint(payload: YouTubeUrlRequest):
+    try:
+        meta = fetch_youtube_metadata(payload.url)
+        transcript_available = False
+        duration_seconds = 0
+        language = ""
+        fallback_mode = ""
+        fallback_message = ""
+
+        try:
+            tr = fetch_youtube_transcript(meta["video_id"])
+            transcript_available = True
+            duration_seconds = tr.get("duration_seconds", 0)
+            language = tr.get("language", "")
+        except Exception:
+            transcript_available = False
+            fallback_mode = "direct_video"
+            fallback_message = (
+                "No captions found — AI will watch the video directly "
+                "(public videos up to ~45 min, takes ~15–25s)."
+            )
+
+        return {
+            "status": "success",
+            "video_id": meta["video_id"],
+            "title": meta["title"],
+            "author": meta["author"],
+            "thumbnail_url": meta["thumbnail_url"],
+            "canonical_url": meta["canonical_url"],
+            "transcript_available": transcript_available,
+            "duration_seconds": duration_seconds,
+            "language": language,
+            "fallback_mode": fallback_mode,
+            "fallback_message": fallback_message,
+        }
+    except Exception as e:
+        traceback.print_exc()
+        return {"status": "error", "message": str(e)}
+
+
+@app.post("/youtube-extract-text")
+def youtube_extract_text_endpoint(payload: YouTubeExtractRequest):
+    try:
+        meta = fetch_youtube_metadata(payload.url)
+        video_id = meta["video_id"]
+        manual_text = (payload.manual_transcript or "").strip()
+
+        if manual_text:
+            extraction_method = "manual"
+            content_html = extract_youtube_notes(
+                video_id=video_id,
+                transcript_text=manual_text[:75000],
+                mode=payload.mode,
+                output_lang=payload.output_lang,
+            )
+        else:
+            try:
+                tr = fetch_youtube_transcript(video_id)
+                extraction_method = "transcript"
+                content_html = extract_youtube_notes(
+                    video_id=video_id,
+                    transcript_text=tr["transcript_text"],
+                    mode=payload.mode,
+                    output_lang=payload.output_lang,
+                )
+            except Exception as tr_err:
+                print(f"Transcript unavailable for {video_id}, falling back to direct video: {tr_err}", flush=True)
+                extraction_method = "direct_video"
+                content_html = extract_youtube_notes_from_video_url(
+                    video_id=video_id,
+                    mode=payload.mode,
+                    output_lang=payload.output_lang,
+                )
+
+        return {
+            "status": "success",
+            "mode": payload.mode,
+            "extraction_method": extraction_method,
+            "title": meta["title"],
+            "video_id": video_id,
+            "canonical_url": meta["canonical_url"],
+            "content_html": content_html,
+        }
+    except Exception as e:
+        traceback.print_exc()
+        return {
+            "status": "error",
+            "suggest_manual": True,
+            "content_html": f"<p style='color:#dc2626;'><strong>YouTube Extraction Error:</strong> {str(e)}</p>",
+            "message": str(e),
+        }
+
+
+@app.post("/youtube-generate-visual")
+def youtube_generate_visual_endpoint(payload: YouTubeExtractRequest):
+    try:
+        video_id = extract_video_id(payload.url)
+        manual_text = (payload.manual_transcript or "").strip()
+
+        if manual_text:
+            extraction_method = "manual"
+            mindmap_data = generate_youtube_mindmap_json(
+                transcript_text=manual_text[:75000],
+                output_lang=payload.output_lang,
+            )
+        else:
+            try:
+                tr = fetch_youtube_transcript(video_id)
+                extraction_method = "transcript"
+                mindmap_data = generate_youtube_mindmap_json(
+                    transcript_text=tr["transcript_text"],
+                    output_lang=payload.output_lang,
+                )
+            except Exception as tr_err:
+                print(f"Transcript unavailable for Mindmap {video_id}, falling back to direct video: {tr_err}", flush=True)
+                extraction_method = "direct_video"
+                mindmap_data = generate_youtube_mindmap_from_video_url(
+                    video_id=video_id,
+                    output_lang=payload.output_lang,
+                )
+
+        return {
+            "status": "success",
+            "visual_type": "mindmap_json",
+            "has_visual": True,
+            "extraction_method": extraction_method,
+            "data": mindmap_data,
+        }
+    except Exception as e:
+        traceback.print_exc()
+        return {
+            "status": "error",
+            "has_visual": False,
+            "suggest_manual": True,
+            "message": str(e),
+        }
+
+
 @app.post("/notes")
 def create_note_endpoint(payload: NotePayload):
     try:
@@ -251,6 +832,146 @@ def create_note_endpoint(payload: NotePayload):
     except Exception as e:
         traceback.print_exc()
         return {"status": "error", "message": str(e)}
+
+
+# ================= PHASE 5: YOUTUBE VIDEO-TO-NOTES =================
+@app.post("/youtube-info")
+def youtube_info_endpoint(payload: YouTubeUrlRequest):
+    try:
+        meta = fetch_youtube_metadata(payload.url)
+        transcript_available = False
+        duration_seconds = 0
+        language = ""
+        fallback_mode = ""
+        fallback_message = ""
+
+        try:
+            tr = fetch_youtube_transcript(meta["video_id"])
+            transcript_available = True
+            duration_seconds = tr.get("duration_seconds", 0)
+            language = tr.get("language", "")
+        except Exception:
+            transcript_available = False
+            fallback_mode = "direct_video"
+            fallback_message = (
+                "No captions found — AI will watch the video directly "
+                "(public videos up to ~45 min, takes ~15–25s)."
+            )
+
+        return {
+            "status": "success",
+            "video_id": meta["video_id"],
+            "title": meta["title"],
+            "author": meta["author"],
+            "thumbnail_url": meta["thumbnail_url"],
+            "canonical_url": meta["canonical_url"],
+            "transcript_available": transcript_available,
+            "duration_seconds": duration_seconds,
+            "language": language,
+            "fallback_mode": fallback_mode,
+            "fallback_message": fallback_message,
+        }
+    except Exception as e:
+        traceback.print_exc()
+        return {"status": "error", "message": str(e)}
+
+
+@app.post("/youtube-extract-text")
+def youtube_extract_text_endpoint(payload: YouTubeExtractRequest):
+    try:
+        meta = fetch_youtube_metadata(payload.url)
+        video_id = meta["video_id"]
+        manual_text = (payload.manual_transcript or "").strip()
+
+        if manual_text:
+            extraction_method = "manual"
+            content_html = extract_youtube_notes(
+                video_id=video_id,
+                transcript_text=manual_text[:75000],
+                mode=payload.mode,
+                output_lang=payload.output_lang,
+            )
+        else:
+            try:
+                tr = fetch_youtube_transcript(video_id)
+                extraction_method = "transcript"
+                content_html = extract_youtube_notes(
+                    video_id=video_id,
+                    transcript_text=tr["transcript_text"],
+                    mode=payload.mode,
+                    output_lang=payload.output_lang,
+                )
+            except Exception as tr_err:
+                print(f"Transcript unavailable for {video_id}, falling back to direct video: {tr_err}", flush=True)
+                extraction_method = "direct_video"
+                content_html = extract_youtube_notes_from_video_url(
+                    video_id=video_id,
+                    mode=payload.mode,
+                    output_lang=payload.output_lang,
+                )
+
+        return {
+            "status": "success",
+            "mode": payload.mode,
+            "extraction_method": extraction_method,
+            "title": meta["title"],
+            "video_id": video_id,
+            "canonical_url": meta["canonical_url"],
+            "content_html": content_html,
+        }
+    except Exception as e:
+        traceback.print_exc()
+        return {
+            "status": "error",
+            "suggest_manual": True,
+            "content_html": f"<p style='color:#dc2626;'><strong>YouTube Extraction Error:</strong> {str(e)}</p>",
+            "message": str(e),
+        }
+
+
+@app.post("/youtube-generate-visual")
+def youtube_generate_visual_endpoint(payload: YouTubeExtractRequest):
+    try:
+        video_id = extract_video_id(payload.url)
+        manual_text = (payload.manual_transcript or "").strip()
+
+        if manual_text:
+            extraction_method = "manual"
+            mindmap_data = generate_youtube_mindmap_json(
+                transcript_text=manual_text[:75000],
+                output_lang=payload.output_lang,
+            )
+        else:
+            try:
+                tr = fetch_youtube_transcript(video_id)
+                extraction_method = "transcript"
+                mindmap_data = generate_youtube_mindmap_json(
+                    transcript_text=tr["transcript_text"],
+                    output_lang=payload.output_lang,
+                )
+            except Exception as tr_err:
+                print(f"Transcript unavailable for Mindmap {video_id}, falling back to direct video: {tr_err}", flush=True)
+                extraction_method = "direct_video"
+                mindmap_data = generate_youtube_mindmap_from_video_url(
+                    video_id=video_id,
+                    output_lang=payload.output_lang,
+                )
+
+        return {
+            "status": "success",
+            "visual_type": "mindmap_json",
+            "has_visual": True,
+            "extraction_method": extraction_method,
+            "data": mindmap_data,
+        }
+    except Exception as e:
+        traceback.print_exc()
+        return {
+            "status": "error",
+            "has_visual": False,
+            "suggest_manual": True,
+            "message": str(e),
+        }
 
 
 @app.put("/notes/{note_id}")
@@ -265,6 +986,146 @@ def update_note_endpoint(note_id: int, payload: NotePayload):
         return {"status": "error", "message": str(e)}
 
 
+# ================= PHASE 5: YOUTUBE VIDEO-TO-NOTES =================
+@app.post("/youtube-info")
+def youtube_info_endpoint(payload: YouTubeUrlRequest):
+    try:
+        meta = fetch_youtube_metadata(payload.url)
+        transcript_available = False
+        duration_seconds = 0
+        language = ""
+        fallback_mode = ""
+        fallback_message = ""
+
+        try:
+            tr = fetch_youtube_transcript(meta["video_id"])
+            transcript_available = True
+            duration_seconds = tr.get("duration_seconds", 0)
+            language = tr.get("language", "")
+        except Exception:
+            transcript_available = False
+            fallback_mode = "direct_video"
+            fallback_message = (
+                "No captions found — AI will watch the video directly "
+                "(public videos up to ~45 min, takes ~15–25s)."
+            )
+
+        return {
+            "status": "success",
+            "video_id": meta["video_id"],
+            "title": meta["title"],
+            "author": meta["author"],
+            "thumbnail_url": meta["thumbnail_url"],
+            "canonical_url": meta["canonical_url"],
+            "transcript_available": transcript_available,
+            "duration_seconds": duration_seconds,
+            "language": language,
+            "fallback_mode": fallback_mode,
+            "fallback_message": fallback_message,
+        }
+    except Exception as e:
+        traceback.print_exc()
+        return {"status": "error", "message": str(e)}
+
+
+@app.post("/youtube-extract-text")
+def youtube_extract_text_endpoint(payload: YouTubeExtractRequest):
+    try:
+        meta = fetch_youtube_metadata(payload.url)
+        video_id = meta["video_id"]
+        manual_text = (payload.manual_transcript or "").strip()
+
+        if manual_text:
+            extraction_method = "manual"
+            content_html = extract_youtube_notes(
+                video_id=video_id,
+                transcript_text=manual_text[:75000],
+                mode=payload.mode,
+                output_lang=payload.output_lang,
+            )
+        else:
+            try:
+                tr = fetch_youtube_transcript(video_id)
+                extraction_method = "transcript"
+                content_html = extract_youtube_notes(
+                    video_id=video_id,
+                    transcript_text=tr["transcript_text"],
+                    mode=payload.mode,
+                    output_lang=payload.output_lang,
+                )
+            except Exception as tr_err:
+                print(f"Transcript unavailable for {video_id}, falling back to direct video: {tr_err}", flush=True)
+                extraction_method = "direct_video"
+                content_html = extract_youtube_notes_from_video_url(
+                    video_id=video_id,
+                    mode=payload.mode,
+                    output_lang=payload.output_lang,
+                )
+
+        return {
+            "status": "success",
+            "mode": payload.mode,
+            "extraction_method": extraction_method,
+            "title": meta["title"],
+            "video_id": video_id,
+            "canonical_url": meta["canonical_url"],
+            "content_html": content_html,
+        }
+    except Exception as e:
+        traceback.print_exc()
+        return {
+            "status": "error",
+            "suggest_manual": True,
+            "content_html": f"<p style='color:#dc2626;'><strong>YouTube Extraction Error:</strong> {str(e)}</p>",
+            "message": str(e),
+        }
+
+
+@app.post("/youtube-generate-visual")
+def youtube_generate_visual_endpoint(payload: YouTubeExtractRequest):
+    try:
+        video_id = extract_video_id(payload.url)
+        manual_text = (payload.manual_transcript or "").strip()
+
+        if manual_text:
+            extraction_method = "manual"
+            mindmap_data = generate_youtube_mindmap_json(
+                transcript_text=manual_text[:75000],
+                output_lang=payload.output_lang,
+            )
+        else:
+            try:
+                tr = fetch_youtube_transcript(video_id)
+                extraction_method = "transcript"
+                mindmap_data = generate_youtube_mindmap_json(
+                    transcript_text=tr["transcript_text"],
+                    output_lang=payload.output_lang,
+                )
+            except Exception as tr_err:
+                print(f"Transcript unavailable for Mindmap {video_id}, falling back to direct video: {tr_err}", flush=True)
+                extraction_method = "direct_video"
+                mindmap_data = generate_youtube_mindmap_from_video_url(
+                    video_id=video_id,
+                    output_lang=payload.output_lang,
+                )
+
+        return {
+            "status": "success",
+            "visual_type": "mindmap_json",
+            "has_visual": True,
+            "extraction_method": extraction_method,
+            "data": mindmap_data,
+        }
+    except Exception as e:
+        traceback.print_exc()
+        return {
+            "status": "error",
+            "has_visual": False,
+            "suggest_manual": True,
+            "message": str(e),
+        }
+
+
 @app.delete("/notes/{note_id}")
 def delete_note_endpoint(note_id: int):
     try:
@@ -275,3 +1136,143 @@ def delete_note_endpoint(note_id: int):
     except Exception as e:
         traceback.print_exc()
         return {"status": "error", "message": str(e)}
+
+
+# ================= PHASE 5: YOUTUBE VIDEO-TO-NOTES =================
+@app.post("/youtube-info")
+def youtube_info_endpoint(payload: YouTubeUrlRequest):
+    try:
+        meta = fetch_youtube_metadata(payload.url)
+        transcript_available = False
+        duration_seconds = 0
+        language = ""
+        fallback_mode = ""
+        fallback_message = ""
+
+        try:
+            tr = fetch_youtube_transcript(meta["video_id"])
+            transcript_available = True
+            duration_seconds = tr.get("duration_seconds", 0)
+            language = tr.get("language", "")
+        except Exception:
+            transcript_available = False
+            fallback_mode = "direct_video"
+            fallback_message = (
+                "No captions found — AI will watch the video directly "
+                "(public videos up to ~45 min, takes ~15–25s)."
+            )
+
+        return {
+            "status": "success",
+            "video_id": meta["video_id"],
+            "title": meta["title"],
+            "author": meta["author"],
+            "thumbnail_url": meta["thumbnail_url"],
+            "canonical_url": meta["canonical_url"],
+            "transcript_available": transcript_available,
+            "duration_seconds": duration_seconds,
+            "language": language,
+            "fallback_mode": fallback_mode,
+            "fallback_message": fallback_message,
+        }
+    except Exception as e:
+        traceback.print_exc()
+        return {"status": "error", "message": str(e)}
+
+
+@app.post("/youtube-extract-text")
+def youtube_extract_text_endpoint(payload: YouTubeExtractRequest):
+    try:
+        meta = fetch_youtube_metadata(payload.url)
+        video_id = meta["video_id"]
+        manual_text = (payload.manual_transcript or "").strip()
+
+        if manual_text:
+            extraction_method = "manual"
+            content_html = extract_youtube_notes(
+                video_id=video_id,
+                transcript_text=manual_text[:75000],
+                mode=payload.mode,
+                output_lang=payload.output_lang,
+            )
+        else:
+            try:
+                tr = fetch_youtube_transcript(video_id)
+                extraction_method = "transcript"
+                content_html = extract_youtube_notes(
+                    video_id=video_id,
+                    transcript_text=tr["transcript_text"],
+                    mode=payload.mode,
+                    output_lang=payload.output_lang,
+                )
+            except Exception as tr_err:
+                print(f"Transcript unavailable for {video_id}, falling back to direct video: {tr_err}", flush=True)
+                extraction_method = "direct_video"
+                content_html = extract_youtube_notes_from_video_url(
+                    video_id=video_id,
+                    mode=payload.mode,
+                    output_lang=payload.output_lang,
+                )
+
+        return {
+            "status": "success",
+            "mode": payload.mode,
+            "extraction_method": extraction_method,
+            "title": meta["title"],
+            "video_id": video_id,
+            "canonical_url": meta["canonical_url"],
+            "content_html": content_html,
+        }
+    except Exception as e:
+        traceback.print_exc()
+        return {
+            "status": "error",
+            "suggest_manual": True,
+            "content_html": f"<p style='color:#dc2626;'><strong>YouTube Extraction Error:</strong> {str(e)}</p>",
+            "message": str(e),
+        }
+
+
+@app.post("/youtube-generate-visual")
+def youtube_generate_visual_endpoint(payload: YouTubeExtractRequest):
+    try:
+        video_id = extract_video_id(payload.url)
+        manual_text = (payload.manual_transcript or "").strip()
+
+        if manual_text:
+            extraction_method = "manual"
+            mindmap_data = generate_youtube_mindmap_json(
+                transcript_text=manual_text[:75000],
+                output_lang=payload.output_lang,
+            )
+        else:
+            try:
+                tr = fetch_youtube_transcript(video_id)
+                extraction_method = "transcript"
+                mindmap_data = generate_youtube_mindmap_json(
+                    transcript_text=tr["transcript_text"],
+                    output_lang=payload.output_lang,
+                )
+            except Exception as tr_err:
+                print(f"Transcript unavailable for Mindmap {video_id}, falling back to direct video: {tr_err}", flush=True)
+                extraction_method = "direct_video"
+                mindmap_data = generate_youtube_mindmap_from_video_url(
+                    video_id=video_id,
+                    output_lang=payload.output_lang,
+                )
+
+        return {
+            "status": "success",
+            "visual_type": "mindmap_json",
+            "has_visual": True,
+            "extraction_method": extraction_method,
+            "data": mindmap_data,
+        }
+    except Exception as e:
+        traceback.print_exc()
+        return {
+            "status": "error",
+            "has_visual": False,
+            "suggest_manual": True,
+            "message": str(e),
+        }
