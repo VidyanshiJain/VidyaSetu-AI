@@ -34,7 +34,7 @@ def test_gemini() -> str:
             raise RuntimeError("Gemini client initialize nahi hua hai. Apni .env API key check karein.")
         response = client.models.generate_content(
             model="gemini-3.1-flash-lite",
-            contents="MockMind app ke liye ek short welcome message likho."
+            contents="VidyaSetuAI app ke liye ek short welcome message likho."
         )
         return response.text
     except Exception as e:

@@ -1,10 +1,14 @@
 import json
 import os
+import shutil
 import sqlite3
 import traceback
 from datetime import datetime, timezone
+from pathlib import Path
 
-DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mockmind.db")
+BASE_DIR = Path(__file__).resolve().parent
+DB_PATH = BASE_DIR / "vidyasetuai.db"
+LEGACY_DB_PATH = BASE_DIR / "mockmind.db"
 
 
 def _now_iso() -> str:
@@ -26,8 +30,18 @@ def _get_connection() -> sqlite3.Connection:
 
 
 def init_db() -> None:
-    """Create folders and notes tables if they do not exist."""
+    """Migrate legacy DB if needed, then create folders and notes tables if they do not exist."""
     try:
+        try:
+            if not DB_PATH.exists() and LEGACY_DB_PATH.exists():
+                shutil.copy2(LEGACY_DB_PATH, DB_PATH)
+                print(
+                    f"Migrated legacy database from {LEGACY_DB_PATH.name} to {DB_PATH.name}.",
+                    flush=True,
+                )
+        except Exception as copy_err:
+            print(f"Legacy DB migration error: {copy_err}", flush=True)
+
         with _get_connection() as conn:
             conn.execute(
                 """
@@ -58,7 +72,7 @@ def init_db() -> None:
                 )
                 """
             )
-            # Safe migration for older mockmind.db files
+            # Safe migration for older database files
             try:
                 folder_cols = {
                     row["name"]

@@ -29,7 +29,7 @@ from backend.youtube_service import (
     generate_youtube_mindmap_from_video_url,
 )
 
-app = FastAPI(title="MockMind API")
+app = FastAPI(title="VidyaSetuAI API")
 
 try:
     init_db()
@@ -78,7 +78,7 @@ def test_connection():
     try:
         return {
             "status": "success",
-            "message": "MockMind Python Backend Connected!"
+            "message": "VidyaSetuAI Python Backend Connected!"
         }
     except Exception as e:
         traceback.print_exc()

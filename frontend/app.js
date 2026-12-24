@@ -202,7 +202,7 @@ function escapeHtml(text) {
   }
 }
 
-function sanitizeFilename(name, fallback = "mockmind-export") {
+function sanitizeFilename(name, fallback = "vidyasetuai-export") {
   try {
     const cleaned = String(name || "")
       .trim()
@@ -1485,7 +1485,7 @@ function preparePrintHeader() {
       document.body.classList.add("printing-saved");
       document.body.classList.remove("printing-extractor");
 
-      const title = savedNoteTitle.value.trim() || "MockMind Study Note";
+      const title = savedNoteTitle.value.trim() || "VidyaSetuAI Study Note";
       const subject = savedNoteSubject.value.trim() || "General";
       const unit = savedNoteUnit.value.trim() || "Unit 1";
       printTitle.textContent = title;
@@ -1501,7 +1501,7 @@ function preparePrintHeader() {
       document.body.classList.add("printing-extractor");
       document.body.classList.remove("printing-saved");
 
-      const title = noteTitleInput.value.trim() || "MockMind Study Note";
+      const title = noteTitleInput.value.trim() || "VidyaSetuAI Study Note";
       const subject = noteSubjectInput.value.trim() || "General";
       const unit = noteUnitInput.value.trim() || "Unit 1";
       printTitle.textContent = title;
