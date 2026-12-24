@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>VidyaSetuAI - Smart Exam Prep</title>
+  <title>VidyaSetu-AI - Smart Exam Prep</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -11,7 +11,7 @@
     <!-- LEFT SIDEBAR -->
     <aside id="sidebar" class="sidebar">
       <div class="sidebar-header">
-        <div class="sidebar-brand">VidyaSetuAI</div>
+        <div class="sidebar-brand">VidyaSetu-AI</div>
         <button type="button" id="newNoteBtn" class="btn-new-note">+ New Note</button>
       </div>
 
@@ -56,29 +56,61 @@
             ☰ Library
           </button>
           <div class="header">
-            <h1>VidyaSetuAI</h1>
+            <h1>VidyaSetu-AI</h1>
             <p class="tagline">Multimodal Study Assistant • Extract, Visualize & Revise</p>
           </div>
         </div>
 
         <!-- PRINT-ONLY HEADER (Shared by active view) -->
         <div id="printHeader" class="print-only-header">
-          <h1 id="printTitle">VidyaSetuAI Study Note</h1>
+          <h1 id="printTitle">VidyaSetu-AI Study Note</h1>
           <div id="printMeta" class="print-meta"></div>
         </div>
 
         <!-- VIEW 1: EXTRACTOR WORKSPACE -->
         <div id="extractorView">
           <div class="upload-section">
-            <label class="section-label">1. Choose Study Source</label>
-            <div class="source-switcher">
-              <button type="button" class="source-tab active" data-source="file">📄 Files / PDF</button>
-              <button type="button" class="source-tab" data-source="youtube">▶️ YouTube Video</button>
+            <label class="section-label">1. Universal Upload Hub</label>
+
+            <div class="media-category-bar" role="tablist" aria-label="Media Category Filter">
+              <button type="button" class="media-cat-pill active" data-category="all">All</button>
+              <button type="button" class="media-cat-pill" data-category="docs">Docs</button>
+              <button type="button" class="media-cat-pill" data-category="images">Images</button>
+              <button type="button" class="media-cat-pill" data-category="video">Video</button>
+              <button type="button" class="media-cat-pill" data-category="audio">Audio</button>
             </div>
 
             <div id="fileSourcePanel">
-              <div class="upload-box">
-                <input type="file" id="notesInput" accept="image/*,.pdf" multiple />
+              <div id="universalDropzone" class="universal-dropzone" tabindex="0" role="button" aria-label="Drop file here or browse">
+                <input
+                  type="file"
+                  id="notesInput"
+                  class="hidden-file-input"
+                  accept=".pdf,.docx,.pptx,.txt,.md,.png,.jpg,.jpeg,.webp,.mp4,.webm,.mov,.mkv,.avi,.mp3,.wav,.m4a,.ogg,.flac,.aac"
+                  multiple
+                />
+                <div id="dropzoneIcon" class="dropzone-icon">📂</div>
+                <div id="dropzoneTitle" class="dropzone-title">Drag & drop any study file here</div>
+                <div id="dropzoneFormats" class="dropzone-formats">
+                  PDF, DOCX, PPTX, TXT, MD • PNG, JPG, WEBP • MP4, WebM, MOV • MP3, WAV, M4A
+                </div>
+                <button type="button" id="browseFileBtn" class="btn-browse-file">Browse File</button>
+              </div>
+
+              <div id="uploadWarningBanner" class="upload-warning-banner hidden" role="alert"></div>
+
+              <div id="selectedFileCard" class="selected-file-card hidden">
+                <div class="selected-file-main">
+                  <div class="selected-file-info">
+                    <span id="selectedFileIcon" class="selected-file-badge">📄</span>
+                    <div class="selected-file-meta">
+                      <strong id="selectedFileName" class="selected-file-name">filename.pdf</strong>
+                      <span id="selectedFileSize" class="selected-file-size">0 KB</span>
+                    </div>
+                  </div>
+                  <button type="button" id="removeSelectedFileBtn" class="btn-remove-file">× Remove</button>
+                </div>
+                <div id="selectedMediaPreview" class="selected-media-preview hidden"></div>
               </div>
 
               <div id="pdfRangeBar" class="pdf-range-bar hidden">
@@ -95,6 +127,12 @@
                   <button type="button" id="presetNext15Btn" class="btn-preset">Next 15</button>
                 </div>
               </div>
+            </div>
+
+            <div id="youtubeOptionalToggleRow" class="yt-optional-toggle-row">
+              <button type="button" id="toggleYoutubeLinkBtn" class="btn-yt-optional-link">
+                Or paste a YouTube link (optional)
+              </button>
             </div>
 
             <div id="youtubeSourcePanel" class="youtube-source-panel hidden">
@@ -162,7 +200,12 @@
           </div>
         </div>
 
-        <button id="extractBtn">Generate Output</button>
+        <button id="extractBtn">Generate Notes</button>
+        <div id="stepProgressBar" class="step-progress-bar hidden" aria-live="polite">
+          <span class="step-dot" data-step="upload">1. Uploading file...</span>
+          <span class="step-dot" data-step="process">2. Processing media...</span>
+          <span class="step-dot" data-step="extract">3. Extracting notes...</span>
+        </div>
         <div id="progressContainer" class="progress-container hidden">
           <div class="progress-top">
             <span id="progressText" class="progress-text">Processing...</span>
@@ -200,7 +243,8 @@
           />
           <datalist id="unitDatalist"></datalist>
 
-          <button type="button" id="saveNoteBtn" class="btn-save-note">💾 Save Note</button>
+          <span id="draftStatusPill" class="draft-status-pill hidden">Unsaved Draft</span>
+          <button type="button" id="saveNoteBtn" class="btn-save-note">💾 Save to Notes</button>
           <button type="button" id="exportPdfBtn" class="btn-export-pdf">📄 Export PDF</button>
         </div>
 
@@ -209,6 +253,26 @@
         </h3>
 
         <div class="output-wrapper">
+          <div id="streamProgressStrip" class="stream-progress-strip hidden" contenteditable="false">
+            <div class="stream-progress-top">
+              <div class="stream-progress-left">
+                <span id="streamStatusText" class="stream-status-text">Reading document...</span>
+                <span id="streamMetaPill" class="stream-meta-pill hidden"></span>
+              </div>
+              <button type="button" id="streamStopBtn" class="btn-stream-stop">⏹ Stop</button>
+            </div>
+            <div class="stream-progress-track">
+              <div id="streamProgressFill" class="stream-progress-fill" style="width: 0%;"></div>
+            </div>
+            <div id="streamStallBanner" class="stream-stall-banner hidden">
+              <span class="stream-stall-text">⏳ No update received for over 3 minutes. The AI server may be slow.</span>
+              <div class="stream-stall-actions">
+                <button type="button" id="stallKeepWaitingBtn" class="btn-stall-wait">Keep Waiting</button>
+                <button type="button" id="stallStopBtn" class="btn-stall-stop">Stop & Keep Completed Parts</button>
+              </div>
+            </div>
+          </div>
+          <div id="activeMediaPlayerSlot" class="active-media-player-slot hidden" contenteditable="false"></div>
           <div id="visualSlot" class="visual-slot hidden" contenteditable="false"></div>
 
           <div id="notesDisplay" class="notes-content-box" contenteditable="true">

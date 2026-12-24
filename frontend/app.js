@@ -48,8 +48,35 @@ const unitDatalist = document.getElementById("unitDatalist");
 const saveNoteBtn = document.getElementById("saveNoteBtn");
 const exportPdfBtn = document.getElementById("exportPdfBtn");
 
-// Source Switcher & YouTube Elements
+// Source Switcher, Universal Upload Hub & YouTube Elements
 const sourceTabs = document.querySelectorAll(".source-tab");
+const mediaCatPills = document.querySelectorAll(".media-cat-pill");
+const universalDropzone = document.getElementById("universalDropzone");
+const dropzoneIcon = document.getElementById("dropzoneIcon");
+const dropzoneTitle = document.getElementById("dropzoneTitle");
+const dropzoneFormats = document.getElementById("dropzoneFormats");
+const browseFileBtn = document.getElementById("browseFileBtn");
+const uploadWarningBanner = document.getElementById("uploadWarningBanner");
+const selectedFileCard = document.getElementById("selectedFileCard");
+const selectedFileIcon = document.getElementById("selectedFileIcon");
+const selectedFileName = document.getElementById("selectedFileName");
+const selectedFileSize = document.getElementById("selectedFileSize");
+const removeSelectedFileBtn = document.getElementById("removeSelectedFileBtn");
+const selectedMediaPreview = document.getElementById("selectedMediaPreview");
+const youtubeOptionalToggleRow = document.getElementById("youtubeOptionalToggleRow");
+const toggleYoutubeLinkBtn = document.getElementById("toggleYoutubeLinkBtn");
+const stepProgressBar = document.getElementById("stepProgressBar");
+const activeMediaPlayerSlot = document.getElementById("activeMediaPlayerSlot");
+const draftStatusPill = document.getElementById("draftStatusPill");
+const streamProgressStrip = document.getElementById("streamProgressStrip");
+const streamStatusText = document.getElementById("streamStatusText");
+const streamMetaPill = document.getElementById("streamMetaPill");
+const streamStopBtn = document.getElementById("streamStopBtn");
+const streamProgressFill = document.getElementById("streamProgressFill");
+const streamStallBanner = document.getElementById("streamStallBanner");
+const stallKeepWaitingBtn = document.getElementById("stallKeepWaitingBtn");
+const stallStopBtn = document.getElementById("stallStopBtn");
+
 const fileSourcePanel = document.getElementById("fileSourcePanel");
 const youtubeSourcePanel = document.getElementById("youtubeSourcePanel");
 const youtubeUrlInput = document.getElementById("youtubeUrlInput");
@@ -93,8 +120,333 @@ let pdfMeta = { totalPages: 0, isDigital: false };
 let activeAbortController = null;
 let isCancelled = false;
 let activeInputSource = "file";
+let activeMediaCategory = "all";
+let selectedUploadFiles = [];
+let selectedPreviewBlobUrl = null;
+let activeMediaBlobUrl = null;
+let isCurrentDraftSaved = false;
+let isSavingDraft = false;
+let activeStreamAbortController = null;
+let streamStallTimer = null;
+let currentDraft = null;
 let currentYoutubeMeta = { url: "", videoId: "", title: "", thumbnailUrl: "", transcriptAvailable: true };
 let ytInfoDebounceTimer = null;
+
+const MEDIA_CATEGORIES = {
+  all: {
+    accept: ".pdf,.docx,.pptx,.txt,.md,.png,.jpg,.jpeg,.webp,.mp4,.webm,.mov,.mkv,.avi,.mp3,.wav,.m4a,.ogg,.flac,.aac",
+    icon: "📂",
+    title: "Drag & drop any study file here",
+    formats: "PDF, DOCX, PPTX, TXT, MD • PNG, JPG, WEBP • MP4, WebM, MOV • MP3, WAV, M4A",
+    showYoutubeToggle: true,
+  },
+  docs: {
+    accept: ".pdf,.docx,.pptx,.txt,.md",
+    icon: "📄",
+    title: "Drag & drop a document here",
+    formats: "Accepted: PDF, DOCX, PPTX, TXT, MD",
+    showYoutubeToggle: false,
+  },
+  images: {
+    accept: ".png,.jpg,.jpeg,.webp",
+    icon: "🖼️",
+    title: "Drag & drop study images here",
+    formats: "Accepted: PNG, JPG, JPEG, WEBP",
+    showYoutubeToggle: false,
+  },
+  video: {
+    accept: ".mp4,.webm,.mov,.mkv,.avi",
+    icon: "🎬",
+    title: "Drag & drop a lecture video here",
+    formats: "Accepted: MP4, WebM, MOV, MKV, AVI",
+    showYoutubeToggle: true,
+  },
+  audio: {
+    accept: ".mp3,.wav,.m4a,.ogg,.flac,.aac",
+    icon: "🎧",
+    title: "Drag & drop an audio lecture here",
+    formats: "Accepted: MP3, WAV, M4A, OGG, FLAC, AAC",
+    showYoutubeToggle: false,
+  },
+};
+
+const EXT_CATEGORY_MAP = {
+  ".pdf": "pdf",
+  ".docx": "docx",
+  ".pptx": "pptx",
+  ".txt": "txt",
+  ".md": "md",
+  ".png": "image",
+  ".jpg": "image",
+  ".jpeg": "image",
+  ".webp": "image",
+  ".mp4": "video",
+  ".webm": "video",
+  ".mov": "video",
+  ".mkv": "video",
+  ".avi": "video",
+  ".mp3": "audio",
+  ".wav": "audio",
+  ".m4a": "audio",
+  ".ogg": "audio",
+  ".flac": "audio",
+  ".aac": "audio",
+};
+
+function getFileExtension(filename) {
+  try {
+    const name = String(filename || "").trim().toLowerCase();
+    const dotIdx = name.lastIndexOf(".");
+    return dotIdx >= 0 ? name.slice(dotIdx) : "";
+  } catch (err) {
+    return "";
+  }
+}
+
+function formatBytesReadable(bytes) {
+  try {
+    const b = Number(bytes || 0);
+    if (b < 1024) return `${b} B`;
+    const kb = b / 1024;
+    if (kb < 1024) return `${kb.toFixed(1)} KB`;
+    return `${(kb / 1024).toFixed(2)} MB`;
+  } catch (err) {
+    return "0 KB";
+  }
+}
+
+function getSourceBadgeInfo(sourceType) {
+  try {
+    const t = String(sourceType || "image").toLowerCase();
+    const map = {
+      pdf: { icon: "📄", label: "PDF" },
+      docx: { icon: "📝", label: "DOCX" },
+      pptx: { icon: "📊", label: "PPTX" },
+      txt: { icon: "📃", label: "TXT" },
+      md: { icon: "📋", label: "MD" },
+      image: { icon: "🖼️", label: "Image" },
+      video: { icon: "🎬", label: "Video" },
+      audio: { icon: "🎧", label: "Audio" },
+      youtube: { icon: "▶️", label: "YouTube" },
+    };
+    return map[t] || { icon: "📄", label: t.toUpperCase() };
+  } catch (err) {
+    return { icon: "📄", label: "FILE" };
+  }
+}
+
+function revokeSelectedPreviewUrl() {
+  try {
+    if (selectedPreviewBlobUrl) {
+      URL.revokeObjectURL(selectedPreviewBlobUrl);
+      selectedPreviewBlobUrl = null;
+    }
+  } catch (err) {
+    console.error("revokeSelectedPreviewUrl error:", err);
+  }
+}
+
+function revokeActiveMediaBlobUrl() {
+  try {
+    if (activeMediaBlobUrl) {
+      URL.revokeObjectURL(activeMediaBlobUrl);
+      activeMediaBlobUrl = null;
+    }
+    if (activeMediaPlayerSlot) {
+      activeMediaPlayerSlot.innerHTML = "";
+      activeMediaPlayerSlot.classList.add("hidden");
+    }
+  } catch (err) {
+    console.error("revokeActiveMediaBlobUrl error:", err);
+  }
+}
+
+function showUploadWarning(msg) {
+  try {
+    if (!uploadWarningBanner) return;
+    if (!msg) {
+      uploadWarningBanner.textContent = "";
+      uploadWarningBanner.classList.add("hidden");
+      return;
+    }
+    uploadWarningBanner.textContent = msg;
+    uploadWarningBanner.classList.remove("hidden");
+  } catch (err) {
+    console.error("showUploadWarning error:", err);
+  }
+}
+
+function setStepProgress(activeStep) {
+  try {
+    if (!stepProgressBar) return;
+    if (!activeStep) {
+      stepProgressBar.classList.add("hidden");
+      stepProgressBar.querySelectorAll(".step-dot").forEach((dot) => {
+        dot.classList.remove("active", "done");
+      });
+      return;
+    }
+    const order = ["upload", "process", "extract"];
+    const activeIdx = order.indexOf(activeStep);
+    stepProgressBar.classList.remove("hidden");
+    stepProgressBar.querySelectorAll(".step-dot").forEach((dot) => {
+      const step = dot.getAttribute("data-step");
+      const idx = order.indexOf(step);
+      dot.classList.toggle("done", idx >= 0 && idx < activeIdx);
+      dot.classList.toggle("active", idx === activeIdx);
+    });
+  } catch (err) {
+    console.error("setStepProgress error:", err);
+  }
+}
+
+function clearStreamStallGuard() {
+  try {
+    if (streamStallTimer) {
+      clearTimeout(streamStallTimer);
+      streamStallTimer = null;
+    }
+    if (streamStallBanner) {
+      streamStallBanner.classList.add("hidden");
+    }
+  } catch (err) {
+    console.error("clearStreamStallGuard error:", err);
+  }
+}
+
+function armStreamStallGuard() {
+  try {
+    clearStreamStallGuard();
+    streamStallTimer = setTimeout(() => {
+      try {
+        if (streamStallBanner && activeStreamAbortController) {
+          streamStallBanner.classList.remove("hidden");
+        }
+      } catch (innerErr) {
+        console.error("streamStallTimer callback error:", innerErr);
+      }
+    }, 180000);
+  } catch (err) {
+    console.error("armStreamStallGuard error:", err);
+  }
+}
+
+if (stallKeepWaitingBtn) {
+  stallKeepWaitingBtn.addEventListener("click", () => {
+    try {
+      armStreamStallGuard();
+    } catch (err) {
+      console.error("stallKeepWaitingBtn click error:", err);
+    }
+  });
+}
+
+if (stallStopBtn) {
+  stallStopBtn.addEventListener("click", () => {
+    try {
+      clearStreamStallGuard();
+      if (activeStreamAbortController) {
+        activeStreamAbortController.abort();
+      }
+    } catch (err) {
+      console.error("stallStopBtn click error:", err);
+    }
+  });
+}
+
+function resetStreamProgressStrip() {
+  try {
+    clearStreamStallGuard();
+    if (streamProgressStrip) streamProgressStrip.classList.add("hidden");
+    if (streamStatusText) streamStatusText.textContent = "Reading document...";
+    if (streamMetaPill) {
+      streamMetaPill.textContent = "";
+      streamMetaPill.classList.add("hidden");
+    }
+    if (streamProgressFill) streamProgressFill.style.width = "0%";
+    if (streamStopBtn) streamStopBtn.classList.remove("hidden");
+  } catch (err) {
+    console.error("resetStreamProgressStrip error:", err);
+  }
+}
+
+if (streamStopBtn) {
+  streamStopBtn.addEventListener("click", () => {
+    try {
+      if (activeStreamAbortController) {
+        activeStreamAbortController.abort();
+      }
+      if (streamStatusText) streamStatusText.textContent = "Stopping...";
+    } catch (err) {
+      console.error("streamStopBtn click error:", err);
+    }
+  });
+}
+
+function setDraftStatus(state) {
+  try {
+    if (state === "unsaved") {
+      isCurrentDraftSaved = false;
+      if (draftStatusPill) {
+        draftStatusPill.textContent = "Unsaved Draft";
+        draftStatusPill.className = "draft-status-pill unsaved";
+      }
+      if (saveNoteBtn) {
+        saveNoteBtn.textContent = "💾 Save to Notes";
+        saveNoteBtn.disabled = false;
+      }
+    } else if (state === "saved") {
+      isCurrentDraftSaved = true;
+      if (draftStatusPill) {
+        draftStatusPill.textContent = "Saved";
+        draftStatusPill.className = "draft-status-pill saved";
+      }
+      if (saveNoteBtn) {
+        saveNoteBtn.textContent = "Saved ✓";
+        saveNoteBtn.disabled = true;
+      }
+    } else {
+      isCurrentDraftSaved = false;
+      if (draftStatusPill) {
+        draftStatusPill.textContent = "Unsaved Draft";
+        draftStatusPill.className = "draft-status-pill hidden";
+      }
+      if (saveNoteBtn) {
+        saveNoteBtn.textContent = "💾 Save to Notes";
+        saveNoteBtn.disabled = false;
+      }
+    }
+  } catch (err) {
+    console.error("setDraftStatus error:", err);
+  }
+}
+
+function formatMediaCountLabel(data) {
+  try {
+    if (!data || typeof data !== "object") return "";
+    const srcType = String(data.source_type || "").toLowerCase();
+    const count = Number(data.page_count || 0);
+    const wordCount = Number(data.word_count || 0);
+    const unitLabel = String(data.unit_label || "").trim();
+
+    if (srcType === "video") return unitLabel || "Video";
+    if (srcType === "audio") return unitLabel || "Audio";
+    if (srcType === "image") return "1 image";
+    if (srcType === "pptx") {
+      const slideStr = `${count} ${count === 1 ? "slide" : "slides"}`;
+      return wordCount > 0 ? `${slideStr} • ${wordCount.toLocaleString()} words` : slideStr;
+    }
+    if (count > 0) {
+      const prefix = data.is_estimated ? "~" : "";
+      const pageStr = `${prefix}${count} ${count === 1 ? "page" : "pages"}`;
+      return wordCount > 0 ? `${pageStr} • ${wordCount.toLocaleString()} words` : pageStr;
+    }
+    return "";
+  } catch (err) {
+    console.error("formatMediaCountLabel error:", err);
+    return "";
+  }
+}
 
 const DEFAULT_EMPTY_NOTES = {
   exact: `
@@ -188,6 +540,16 @@ const CARD_THEMES = [
 ];
 
 // Safe HTML escaping
+function resolveStaticMediaUrls(htmlStr) {
+  try {
+    if (!htmlStr || typeof htmlStr !== "string") return htmlStr || "";
+    return htmlStr.replace(/src=(["'])\/static\//gi, `src=$1${API_BASE}/static/`);
+  } catch (err) {
+    console.error("resolveStaticMediaUrls error:", err);
+    return htmlStr || "";
+  }
+}
+
 function escapeHtml(text) {
   try {
     return String(text ?? "")
@@ -440,6 +802,9 @@ function attachNotesDelegatedHandlers(displayEl, getTargetContextFn) {
       try {
         const ctx = getTargetContextFn();
         saveNotesFromElement(displayEl, ctx.stateObj, ctx.modeKey);
+        if (displayEl === notesDisplay && isCurrentDraftSaved) {
+          setDraftStatus("unsaved");
+        }
       } catch (err) {
         console.error("Display input sync error:", err);
       }
@@ -451,6 +816,26 @@ function attachNotesDelegatedHandlers(displayEl, getTargetContextFn) {
         if (tsLink && tsLink.href) {
           e.preventDefault();
           window.open(tsLink.href, "_blank", "noopener,noreferrer");
+          return;
+        }
+
+        const mediaTsBtn = e.target && e.target.closest(".media-timestamp");
+        if (mediaTsBtn) {
+          e.preventDefault();
+          if (mediaTsBtn.classList.contains("readonly") || displayEl === savedNotesDisplay) {
+            return;
+          }
+          const targetSec = Number(mediaTsBtn.getAttribute("data-seconds") || 0);
+          const player = activeMediaPlayerSlot
+            ? activeMediaPlayerSlot.querySelector("video, audio")
+            : null;
+          if (player && Number.isFinite(targetSec)) {
+            player.currentTime = Math.max(0, targetSec);
+            const playPromise = player.play();
+            if (playPromise && typeof playPromise.catch === "function") {
+              playPromise.catch(() => {});
+            }
+          }
           return;
         }
 
@@ -1096,15 +1481,15 @@ function renderSavedNotesList(notes) {
       .map((n) => {
         const isActive = activeSidebarNoteId === n.id;
         const dateStr = n.updated_at ? new Date(n.updated_at).toLocaleDateString() : "";
-        const srcIcon = n.source_type === "youtube" ? "▶️" : n.source_type === "pdf" ? "📄" : "🖼️";
+        const badgeInfo = getSourceBadgeInfo(n.source_type);
         return `
           <div class="saved-note-item ${isActive ? "active" : ""}" data-note-id="${n.id}">
             <div class="saved-note-top">
-              <div class="saved-note-title">${srcIcon} ${escapeHtml(n.title || "Untitled Note")}</div>
+              <div class="saved-note-title">${badgeInfo.icon} ${escapeHtml(n.title || "Untitled Note")}</div>
               <button type="button" class="btn-delete-note" data-delete-id="${n.id}" title="Delete Note">🗑️</button>
             </div>
             <div class="saved-note-meta">
-              <span class="saved-note-tag">${escapeHtml(n.subject)} • ${escapeHtml(n.unit)}</span>
+              <span class="saved-note-tag">${escapeHtml(badgeInfo.label)} • ${escapeHtml(n.subject)} • ${escapeHtml(n.unit)}</span>
               <span>${escapeHtml(dateStr)}</span>
             </div>
           </div>
@@ -1216,6 +1601,18 @@ async function openSavedNote(noteId) {
     }
 
     const defaultMode = hasExact ? "exact" : hasMindmap ? "mindmap" : "exact";
+    const srcTypeLower = (note.source_type || "image").toLowerCase();
+    const markReadonlyTimestamps = (htmlStr) => {
+      try {
+        if (!htmlStr || (srcTypeLower !== "video" && srcTypeLower !== "audio")) return htmlStr;
+        return htmlStr.replace(
+          /class="media-timestamp"/g,
+          'class="media-timestamp readonly" title="Re-upload file to seek"'
+        );
+      } catch (err) {
+        return htmlStr;
+      }
+    };
 
     savedNoteState = {
       noteId: note.id,
@@ -1224,12 +1621,12 @@ async function openSavedNote(noteId) {
       updatedAt: note.updated_at || "",
       activeMode: defaultMode,
       exact: {
-        notesHtml: restoredExactHtml || DEFAULT_EMPTY_NOTES.savedExact,
+        notesHtml: markReadonlyTimestamps(resolveStaticMediaUrls(restoredExactHtml)) || DEFAULT_EMPTY_NOTES.savedExact,
         diagrams: legacyDiagrams,
         hasContent: hasExact,
       },
       mindmap: {
-        notesHtml: note.mindmap_html || DEFAULT_EMPTY_NOTES.savedMindmap,
+        notesHtml: markReadonlyTimestamps(resolveStaticMediaUrls(note.mindmap_html)) || DEFAULT_EMPTY_NOTES.savedMindmap,
         mindmapData: parsedMindmapData,
         hasVisual: Boolean(parsedMindmapData),
         hasContent: hasMindmap,
@@ -1237,15 +1634,13 @@ async function openSavedNote(noteId) {
     };
 
     // Populate Saved Note View metadata & toolbar
-    savedNoteTitle.value = note.title || "";
-    savedNoteSubject.value = note.subject || "General";
-    savedNoteUnit.value = note.unit || "Unit 1";
-    savedNoteSourceBadge.textContent =
-      savedNoteState.sourceType === "youtube"
-        ? "▶️ YouTube"
-        : savedNoteState.sourceType === "pdf"
-        ? "📄 PDF"
-        : "🖼️ Image";
+    if (savedNoteTitle) savedNoteTitle.value = note.title || "";
+    if (savedNoteSubject) savedNoteSubject.value = note.subject || "General";
+    if (savedNoteUnit) savedNoteUnit.value = note.unit || "Unit 1";
+    const savedBadgeInfo = getSourceBadgeInfo(savedNoteState.sourceType);
+    if (savedNoteSourceBadge) {
+      savedNoteSourceBadge.textContent = `${savedBadgeInfo.icon} ${savedBadgeInfo.label}`;
+    }
     if (savedNoteState.sourceType === "youtube" && savedNoteState.sourceRef) {
       savedNoteWatchLink.href = savedNoteState.sourceRef;
       savedNoteWatchLink.classList.remove("hidden");
@@ -1275,31 +1670,48 @@ async function openSavedNote(noteId) {
   }
 }
 
-newNoteBtn.addEventListener("click", () => {
-  try {
-    activeSourceMeta = { sourceType: "image", sourceRef: "" };
-    currentYoutubeMeta = { url: "", videoId: "", title: "", thumbnailUrl: "" };
-    pdfMeta = { totalPages: 0, isDigital: false };
-    pdfRangeBar.classList.add("hidden");
-    progressContainer.classList.add("hidden");
-    ytPreviewCard.classList.add("hidden");
-    ytManualTranscriptBox.classList.add("hidden");
-    youtubeUrlInput.value = "";
-    ytManualTranscript.value = "";
-    extractorState = createEmptyExtractorState();
-    markModeReady("exact", false);
-    markModeReady("mindmap", false);
-    notesInput.value = "";
-    noteTitleInput.value = "";
-    noteSubjectInput.value = "";
-    noteUnitInput.value = "";
-    showExtractorView();
-    renderExtractorState(selectedMode);
-    loadSavedNotes();
-  } catch (err) {
-    console.error("newNoteBtn click error:", err);
-  }
-});
+if (newNoteBtn) {
+  newNoteBtn.addEventListener("click", () => {
+    try {
+      activeSourceMeta = { sourceType: "image", sourceRef: "" };
+      currentYoutubeMeta = { url: "", videoId: "", title: "", thumbnailUrl: "", transcriptAvailable: true };
+      pdfMeta = { totalPages: 0, isDigital: false };
+      selectedUploadFiles = [];
+      revokeSelectedPreviewUrl();
+      revokeActiveMediaBlobUrl();
+      showUploadWarning("");
+      setStepProgress(null);
+      resetStreamProgressStrip();
+      setDraftStatus(null);
+      currentDraft = null;
+      if (selectedFileCard) selectedFileCard.classList.add("hidden");
+      if (selectedMediaPreview) {
+        selectedMediaPreview.innerHTML = "";
+        selectedMediaPreview.classList.add("hidden");
+      }
+      if (pdfRangeBar) pdfRangeBar.classList.add("hidden");
+      if (progressContainer) progressContainer.classList.add("hidden");
+      if (ytPreviewCard) ytPreviewCard.classList.add("hidden");
+      if (ytManualTranscriptBox) ytManualTranscriptBox.classList.add("hidden");
+      if (youtubeSourcePanel) youtubeSourcePanel.classList.add("hidden");
+      activeInputSource = "file";
+      if (youtubeUrlInput) youtubeUrlInput.value = "";
+      if (ytManualTranscript) ytManualTranscript.value = "";
+      extractorState = createEmptyExtractorState();
+      markModeReady("exact", false);
+      markModeReady("mindmap", false);
+      if (notesInput) notesInput.value = "";
+      if (noteTitleInput) noteTitleInput.value = "";
+      if (noteSubjectInput) noteSubjectInput.value = "";
+      if (noteUnitInput) noteUnitInput.value = "";
+      showExtractorView();
+      renderExtractorState(selectedMode);
+      loadSavedNotes();
+    } catch (err) {
+      console.error("newNoteBtn click error:", err);
+    }
+  });
+}
 
 searchNotesInput.addEventListener("input", () => {
   try {
@@ -1316,79 +1728,96 @@ searchNotesInput.addEventListener("input", () => {
   }
 });
 
-// Extractor Save Button (always creates a new note via POST /notes)
-saveNoteBtn.addEventListener("click", async () => {
-  try {
-    saveCurrentTabNotes();
-    autoSuggestTitle();
+// Extractor Save Button (saves draft to vidyasetuai.db via POST /notes only when clicked)
+if (saveNoteBtn) {
+  saveNoteBtn.addEventListener("click", async () => {
+    if (isSavingDraft || isCurrentDraftSaved) return;
+    try {
+      saveCurrentTabNotes();
+      autoSuggestTitle();
 
-    const title = noteTitleInput.value.trim() || "Untitled Note";
-    const subject = noteSubjectInput.value.trim() || "General";
-    const unit = noteUnitInput.value.trim() || "Unit 1";
+      const title = (noteTitleInput ? noteTitleInput.value.trim() : "") || "Untitled Note";
+      const subject = (noteSubjectInput ? noteSubjectInput.value.trim() : "") || "General";
+      const unit = (noteUnitInput ? noteUnitInput.value.trim() : "") || "Unit 1";
 
-    const hasFiles = notesInput.files && notesInput.files.length > 0;
-    const isYtSource = activeSourceMeta.sourceType === "youtube" || activeInputSource === "youtube";
-    const fileNames = isYtSource
-      ? (activeSourceMeta.sourceRef || currentYoutubeMeta.url || youtubeUrlInput.value.trim())
-      : hasFiles
-      ? Array.from(notesInput.files).map((f) => f.name).join(", ")
-      : activeSourceMeta.sourceRef || "";
-    const detectedSourceType = isYtSource
-      ? "youtube"
-      : hasFiles
-      ? (hasPdfInFiles(notesInput.files) ? "pdf" : "image")
-      : (activeSourceMeta.sourceType || "image");
+      const hasFiles = selectedUploadFiles.length > 0 || (notesInput && notesInput.files && notesInput.files.length > 0);
+      const activeFiles = selectedUploadFiles.length > 0 ? selectedUploadFiles : (notesInput && notesInput.files ? Array.from(notesInput.files) : []);
+      const isYtSource = activeSourceMeta.sourceType === "youtube" || activeInputSource === "youtube";
+      const fileNames = isYtSource
+        ? (activeSourceMeta.sourceRef || currentYoutubeMeta.url || (youtubeUrlInput ? youtubeUrlInput.value.trim() : ""))
+        : hasFiles
+        ? activeFiles.map((f) => f.name).join(", ")
+        : activeSourceMeta.sourceRef || "";
+      const firstFileCat = hasFiles ? (EXT_CATEGORY_MAP[getFileExtension(activeFiles[0].name)] || "image") : "image";
+      const detectedSourceType = isYtSource
+        ? "youtube"
+        : hasFiles
+        ? firstFileCat
+        : (activeSourceMeta.sourceType || "image");
 
-    const exactHtmlToSave =
-      extractorState.exact.hasContent &&
-      extractorState.exact.notesHtml &&
-      !extractorState.exact.notesHtml.includes("empty-state")
-        ? extractorState.exact.notesHtml
+      const exactHtmlToSave =
+        extractorState.exact.hasContent &&
+        extractorState.exact.notesHtml &&
+        !extractorState.exact.notesHtml.includes("empty-state")
+          ? extractorState.exact.notesHtml
+          : "";
+      const mindmapHtmlToSave =
+        extractorState.mindmap.hasContent &&
+        extractorState.mindmap.notesHtml &&
+        !extractorState.mindmap.notesHtml.includes("empty-state")
+          ? extractorState.mindmap.notesHtml
+          : "";
+      const mindmapJsonToSave = extractorState.mindmap.mindmapData
+        ? JSON.stringify(extractorState.mindmap.mindmapData)
         : "";
-    const mindmapHtmlToSave =
-      extractorState.mindmap.hasContent &&
-      extractorState.mindmap.notesHtml &&
-      !extractorState.mindmap.notesHtml.includes("empty-state")
-        ? extractorState.mindmap.notesHtml
-        : "";
-    const mindmapJsonToSave = extractorState.mindmap.mindmapData
-      ? JSON.stringify(extractorState.mindmap.mindmapData)
-      : "";
 
-    const payload = {
-      title,
-      subject,
-      unit,
-      source_type: detectedSourceType,
-      source_ref: fileNames,
-      exact_html: exactHtmlToSave,
-      exact_diagrams: Array.isArray(extractorState.exact.diagrams) ? extractorState.exact.diagrams : [],
-      mindmap_html: mindmapHtmlToSave,
-      mindmap_json: mindmapJsonToSave,
-      mindmap_data: extractorState.mindmap.mindmapData || null,
-    };
+      if (!exactHtmlToSave && !mindmapHtmlToSave && !mindmapJsonToSave) {
+        if (statusText) statusText.textContent = "Save karne ke liye pehle notes generate karein.";
+        return;
+      }
 
-    saveNoteBtn.disabled = true;
-    const res = await fetch(`${API_BASE}/notes`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const payload = {
+        title,
+        subject,
+        unit,
+        source_type: detectedSourceType,
+        source_ref: fileNames,
+        exact_html: exactHtmlToSave,
+        exact_diagrams: Array.isArray(extractorState.exact.diagrams) ? extractorState.exact.diagrams : [],
+        mindmap_html: mindmapHtmlToSave,
+        mindmap_json: mindmapJsonToSave,
+        mindmap_data: extractorState.mindmap.mindmapData || null,
+      };
 
-    const data = await res.json();
-    if (data.status === "error") throw new Error(data.message || "Save failed");
+      isSavingDraft = true;
+      saveNoteBtn.disabled = true;
+      saveNoteBtn.textContent = "Saving...";
+      const res = await fetch(`${API_BASE}/notes`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
-    statusText.textContent = "Note saved to library!";
-    await loadFolders();
-    await loadSavedNotes();
-  } catch (err) {
-    console.error("saveNoteBtn click error:", err);
-    statusText.textContent = `Save fail hua: ${err.message}`;
-  } finally {
-    saveNoteBtn.disabled = false;
-  }
-});
+      const data = await res.json();
+      if (data.status === "error") throw new Error(data.message || "Save failed");
+
+      setDraftStatus("saved");
+      if (statusText) statusText.textContent = "Note saved to library!";
+      await loadFolders();
+      await loadSavedNotes();
+    } catch (err) {
+      console.error("saveNoteBtn click error:", err);
+      if (statusText) statusText.textContent = `Save fail hua: ${err.message}`;
+      if (saveNoteBtn) {
+        saveNoteBtn.disabled = false;
+        saveNoteBtn.textContent = "💾 Save to Notes";
+      }
+    } finally {
+      isSavingDraft = false;
+    }
+  });
+}
 
 // Saved Note View Update Button (PUT /notes/{id})
 updateSavedNoteBtn.addEventListener("click", async () => {
@@ -1485,7 +1914,7 @@ function preparePrintHeader() {
       document.body.classList.add("printing-saved");
       document.body.classList.remove("printing-extractor");
 
-      const title = savedNoteTitle.value.trim() || "VidyaSetuAI Study Note";
+      const title = savedNoteTitle.value.trim() || "VidyaSetu-AI Study Note";
       const subject = savedNoteSubject.value.trim() || "General";
       const unit = savedNoteUnit.value.trim() || "Unit 1";
       printTitle.textContent = title;
@@ -1501,7 +1930,7 @@ function preparePrintHeader() {
       document.body.classList.add("printing-extractor");
       document.body.classList.remove("printing-saved");
 
-      const title = noteTitleInput.value.trim() || "VidyaSetuAI Study Note";
+      const title = noteTitleInput.value.trim() || "VidyaSetu-AI Study Note";
       const subject = noteSubjectInput.value.trim() || "General";
       const unit = noteUnitInput.value.trim() || "Unit 1";
       printTitle.textContent = title;
@@ -1551,45 +1980,268 @@ window.addEventListener("afterprint", () => {
   }
 });
 
-// ===== PDF INFO & RANGE SELECTOR =====
-notesInput.addEventListener("change", async () => {
+// ===== UNIVERSAL UPLOAD HUB, PREVIEW CARD & PDF INFO =====
+function setMediaCategory(categoryKey) {
   try {
-    const files = notesInput.files;
-    if (!files || files.length !== 1 || !hasPdfInFiles(files)) {
-      pdfMeta = { totalPages: 0, isDigital: false };
-      pdfRangeBar.classList.add("hidden");
+    const cfg = MEDIA_CATEGORIES[categoryKey] || MEDIA_CATEGORIES.all;
+    activeMediaCategory = categoryKey;
+
+    if (mediaCatPills && mediaCatPills.length) {
+      mediaCatPills.forEach((pill) => {
+        pill.classList.toggle("active", pill.getAttribute("data-category") === categoryKey);
+      });
+    }
+    if (notesInput) notesInput.setAttribute("accept", cfg.accept);
+    if (dropzoneIcon) dropzoneIcon.textContent = cfg.icon;
+    if (dropzoneTitle) dropzoneTitle.textContent = cfg.title;
+    if (dropzoneFormats) dropzoneFormats.textContent = cfg.formats;
+    if (youtubeOptionalToggleRow) {
+      youtubeOptionalToggleRow.classList.toggle("hidden", !cfg.showYoutubeToggle);
+    }
+    if (!cfg.showYoutubeToggle && youtubeSourcePanel && !youtubeSourcePanel.classList.contains("hidden")) {
+      youtubeSourcePanel.classList.add("hidden");
+      activeInputSource = "file";
+    }
+  } catch (err) {
+    console.error("setMediaCategory error:", err);
+  }
+}
+
+function clearSelectedUpload() {
+  try {
+    selectedUploadFiles = [];
+    if (notesInput) notesInput.value = "";
+    revokeSelectedPreviewUrl();
+    showUploadWarning("");
+    pdfMeta = { totalPages: 0, isDigital: false };
+    if (pdfRangeBar) pdfRangeBar.classList.add("hidden");
+    if (selectedFileCard) selectedFileCard.classList.add("hidden");
+    if (selectedMediaPreview) {
+      selectedMediaPreview.innerHTML = "";
+      selectedMediaPreview.classList.add("hidden");
+    }
+  } catch (err) {
+    console.error("clearSelectedUpload error:", err);
+  }
+}
+
+async function handleSelectedFiles(fileList) {
+  try {
+    const filesArr = fileList ? Array.from(fileList) : [];
+    showUploadWarning("");
+    revokeSelectedPreviewUrl();
+
+    if (!filesArr.length) {
+      clearSelectedUpload();
       return;
     }
 
-    pdfInfoBadge.textContent = "⏳ PDF pages check ho rahe hain...";
-    pdfRangeBar.classList.remove("hidden");
+    // Validate extensions
+    const validFiles = [];
+    for (const f of filesArr) {
+      const ext = getFileExtension(f.name);
+      if (ext === ".doc") {
+        showUploadWarning("Legacy .doc format is not supported directly. Please convert it to .docx or .pdf and upload again.");
+        clearSelectedUpload();
+        return;
+      }
+      if (!EXT_CATEGORY_MAP[ext]) {
+        showUploadWarning(`Unsupported file format "${ext || f.name}". Supported: PDF, DOCX, PPTX, TXT, MD, PNG, JPG, WEBP, MP4, WebM, MOV, MKV, AVI, MP3, WAV, M4A, OGG, FLAC, AAC.`);
+        clearSelectedUpload();
+        return;
+      }
+      validFiles.push(f);
+    }
 
-    const fd = new FormData();
-    fd.append("file", files[0]);
+    selectedUploadFiles = validFiles;
+    activeInputSource = "file";
+    if (youtubeSourcePanel) youtubeSourcePanel.classList.add("hidden");
 
-    const res = await fetch(`${API_BASE}/pdf-info`, { method: "POST", body: fd });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const primaryFile = validFiles[0];
+    const primaryExt = getFileExtension(primaryFile.name);
+    const detectedCat = EXT_CATEGORY_MAP[primaryExt] || "image";
+    const badgeInfo = getSourceBadgeInfo(detectedCat);
 
-    const data = await res.json();
-    if (data.status === "error") throw new Error(data.message || "PDF info error");
+    if (selectedFileCard) {
+      if (selectedFileIcon) selectedFileIcon.textContent = badgeInfo.icon;
+      if (selectedFileName) {
+        selectedFileName.textContent =
+          validFiles.length > 1
+            ? `${primaryFile.name} (+${validFiles.length - 1} more)`
+            : primaryFile.name;
+      }
+      if (selectedFileSize) {
+        const totalSize = validFiles.reduce((s, f) => s + (f.size || 0), 0);
+        selectedFileSize.textContent = `${badgeInfo.label} • ${formatBytesReadable(totalSize)}`;
+      }
+      selectedFileCard.classList.remove("hidden");
+    }
 
-    const total = Number(data.total_pages || 1);
-    pdfMeta = { totalPages: total, isDigital: Boolean(data.is_digital) };
+    // Optional compact inline preview for image / audio / video
+    if (selectedMediaPreview) {
+      selectedMediaPreview.innerHTML = "";
+      if (validFiles.length === 1 && (detectedCat === "image" || detectedCat === "audio" || detectedCat === "video")) {
+        selectedPreviewBlobUrl = URL.createObjectURL(primaryFile);
+        if (detectedCat === "image") {
+          selectedMediaPreview.innerHTML = `<img src="${selectedPreviewBlobUrl}" alt="Selected preview" />`;
+        } else if (detectedCat === "audio") {
+          selectedMediaPreview.innerHTML = `<audio controls src="${selectedPreviewBlobUrl}"></audio>`;
+        } else if (detectedCat === "video") {
+          selectedMediaPreview.innerHTML = `<video controls playsinline src="${selectedPreviewBlobUrl}"></video>`;
+        }
+        selectedMediaPreview.classList.remove("hidden");
+      } else {
+        selectedMediaPreview.classList.add("hidden");
+      }
+    }
 
-    pdfInfoBadge.textContent = pdfMeta.isDigital
-      ? `📄 Digital PDF: ${total} pages (Fast Mode)`
-      : `📄 Scanned PDF: ${total} pages`;
-    pdfStartPage.min = "1";
-    pdfStartPage.max = String(total);
-    pdfEndPage.min = "1";
-    pdfEndPage.max = String(total);
-    pdfStartPage.value = "1";
-    pdfEndPage.value = String(total);
+    // PDF page-range check
+    if (validFiles.length === 1 && detectedCat === "pdf") {
+      if (pdfInfoBadge) pdfInfoBadge.textContent = "⏳ PDF pages check ho rahe hain...";
+      if (pdfRangeBar) pdfRangeBar.classList.remove("hidden");
+
+      const fd = new FormData();
+      fd.append("file", primaryFile);
+
+      const res = await fetch(`${API_BASE}/pdf-info`, { method: "POST", body: fd });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+      const data = await res.json();
+      if (data.status === "error") throw new Error(data.message || "PDF info error");
+
+      const total = Number(data.total_pages || 1);
+      pdfMeta = { totalPages: total, isDigital: Boolean(data.is_digital) };
+
+      if (pdfInfoBadge) {
+        pdfInfoBadge.textContent = pdfMeta.isDigital
+          ? `📄 Digital PDF: ${total} pages (Fast Mode)`
+          : `📄 Scanned PDF: ${total} pages`;
+      }
+      if (pdfStartPage) {
+        pdfStartPage.min = "1";
+        pdfStartPage.max = String(total);
+        pdfStartPage.value = "1";
+      }
+      if (pdfEndPage) {
+        pdfEndPage.min = "1";
+        pdfEndPage.max = String(total);
+        pdfEndPage.value = String(total);
+      }
+    } else {
+      pdfMeta = { totalPages: 0, isDigital: false };
+      if (pdfRangeBar) pdfRangeBar.classList.add("hidden");
+    }
   } catch (err) {
-    console.error("notesInput pdf-info error:", err);
-    pdfInfoBadge.textContent = `⚠️ PDF info error: ${err.message}`;
+    console.error("handleSelectedFiles error:", err);
+    if (pdfInfoBadge) pdfInfoBadge.textContent = `⚠️ PDF info error: ${err.message}`;
   }
-});
+}
+
+if (mediaCatPills && mediaCatPills.length) {
+  mediaCatPills.forEach((pill) => {
+    pill.addEventListener("click", () => {
+      try {
+        const cat = pill.getAttribute("data-category") || "all";
+        setMediaCategory(cat);
+      } catch (err) {
+        console.error("mediaCatPill click error:", err);
+      }
+    });
+  });
+}
+
+if (browseFileBtn && notesInput) {
+  browseFileBtn.addEventListener("click", (e) => {
+    try {
+      e.stopPropagation();
+      notesInput.click();
+    } catch (err) {
+      console.error("browseFileBtn click error:", err);
+    }
+  });
+}
+
+if (universalDropzone && notesInput) {
+  universalDropzone.addEventListener("click", () => {
+    try {
+      notesInput.click();
+    } catch (err) {
+      console.error("universalDropzone click error:", err);
+    }
+  });
+
+  universalDropzone.addEventListener("keydown", (e) => {
+    try {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        notesInput.click();
+      }
+    } catch (err) {
+      console.error("universalDropzone keydown error:", err);
+    }
+  });
+
+  universalDropzone.addEventListener("dragover", (e) => {
+    try {
+      e.preventDefault();
+      universalDropzone.classList.add("drag-over");
+    } catch (err) {
+      console.error("universalDropzone dragover error:", err);
+    }
+  });
+
+  universalDropzone.addEventListener("dragleave", () => {
+    try {
+      universalDropzone.classList.remove("drag-over");
+    } catch (err) {
+      console.error("universalDropzone dragleave error:", err);
+    }
+  });
+
+  universalDropzone.addEventListener("drop", (e) => {
+    try {
+      e.preventDefault();
+      universalDropzone.classList.remove("drag-over");
+      const droppedFiles = e.dataTransfer && e.dataTransfer.files;
+      if (droppedFiles && droppedFiles.length > 0) {
+        handleSelectedFiles(droppedFiles);
+      }
+    } catch (err) {
+      console.error("universalDropzone drop error:", err);
+    }
+  });
+}
+
+if (notesInput) {
+  notesInput.addEventListener("change", () => {
+    try {
+      handleSelectedFiles(notesInput.files);
+    } catch (err) {
+      console.error("notesInput change error:", err);
+    }
+  });
+}
+
+if (removeSelectedFileBtn) {
+  removeSelectedFileBtn.addEventListener("click", () => {
+    try {
+      clearSelectedUpload();
+    } catch (err) {
+      console.error("removeSelectedFileBtn click error:", err);
+    }
+  });
+}
+
+if (toggleYoutubeLinkBtn && youtubeSourcePanel) {
+  toggleYoutubeLinkBtn.addEventListener("click", () => {
+    try {
+      const isHidden = youtubeSourcePanel.classList.toggle("hidden");
+      activeInputSource = isHidden ? "file" : "youtube";
+    } catch (err) {
+      console.error("toggleYoutubeLinkBtn click error:", err);
+    }
+  });
+}
 
 presetAllBtn.addEventListener("click", () => {
   try {
@@ -1767,6 +2419,7 @@ youtubeUrlInput.addEventListener("input", () => {
 // ===== MAIN AI EXTRACTION (FILES/PDF + YOUTUBE VIDEO) =====
 extractBtn.addEventListener("click", async () => {
   try {
+    setDraftStatus(null);
     const targetMode = selectedMode;
     const targetState = extractorState[targetMode];
     const startTime = Date.now();
@@ -2006,20 +2659,28 @@ extractBtn.addEventListener("click", async () => {
       return;
     }
 
-    // ----- FILE / PDF SOURCE BRANCH -----
-    const files = notesInput.files;
+    // ----- FILE / UNIVERSAL MEDIA SOURCE BRANCH -----
+    const files = selectedUploadFiles.length > 0
+      ? selectedUploadFiles
+      : (notesInput && notesInput.files ? Array.from(notesInput.files) : []);
     if (!files || files.length === 0) {
-      statusText.textContent = "Pehle kam se kam ek photo ya PDF select karein.";
+      statusText.textContent = "Pehle kam se kam ek file select ya drop karein.";
       return;
     }
 
+    const primaryFile = files[0];
+    const primaryExt = getFileExtension(primaryFile.name);
+    const primaryCategory = EXT_CATEGORY_MAP[primaryExt] || "image";
     const isPdfUpload = hasPdfInFiles(files);
     const { startPage, endPage } = isPdfUpload ? getSelectedPageRange() : { startPage: 1, endPage: 0 };
     const selectedPageCount = isPdfUpload && endPage >= startPage ? endPage - startPage + 1 : 0;
 
+    // Clean up any previous active media player blob URL before new extraction
+    revokeActiveMediaBlobUrl();
+
     activeSourceMeta = {
-      sourceType: isPdfUpload ? "pdf" : "image",
-      sourceRef: Array.from(files).map((f) => f.name).join(", "),
+      sourceType: files.length === 1 ? primaryCategory : (isPdfUpload ? "pdf" : "image"),
+      sourceRef: files.map((f) => f.name).join(", "),
     };
     extractBtn.disabled = true;
 
@@ -2028,6 +2689,269 @@ extractBtn.addEventListener("click", async () => {
     let visualDone = false;
     let pageCount = 0;
     let sampleNotice = "";
+
+    // Unified single-file progressive streaming route via POST /extract-media-stream
+    const useChunkedPdf = files.length === 1 && isPdfUpload && targetMode === "exact" && selectedPageCount > 3;
+
+    if (files.length === 1 && !useChunkedPdf && (targetMode === "exact" || !["pdf", "image"].includes(primaryCategory))) {
+      targetState.hasVisual = false;
+      targetState.diagrams = [];
+      if (selectedMode === targetMode && visualSlot) {
+        visualSlot.innerHTML = "";
+        visualSlot.classList.add("hidden");
+      }
+
+      const isAvMedia = primaryCategory === "video" || primaryCategory === "audio";
+      resetStreamProgressStrip();
+      if (streamProgressStrip) streamProgressStrip.classList.remove("hidden");
+      if (streamStatusText) {
+        streamStatusText.textContent = isAvMedia
+          ? `Uploading ${primaryCategory} file...`
+          : `Reading ${primaryFile.name}...`;
+      }
+      setTargetStatus(
+        isAvMedia
+          ? `Uploading ${primaryCategory} file to AI media processor...`
+          : `Streaming notes from ${primaryFile.name}...`
+      );
+      setTargetNotes(`<div class="loading">Preparing ${escapeHtml(primaryFile.name)}...</div>`, false);
+
+      activeStreamAbortController = new AbortController();
+      let hasAppendedChunk = false;
+      let streamCompletedCount = 0;
+      let streamTotalChunks = 1;
+      let streamDoneEvent = null;
+
+      currentDraft = {
+        title: (noteTitleInput && noteTitleInput.value.trim()) || primaryFile.name,
+        source_type: primaryCategory,
+        source_ref: primaryFile.name,
+        subject: (noteSubjectInput && noteSubjectInput.value.trim()) || "General",
+        unit: (noteUnitInput && noteUnitInput.value.trim()) || "Unit 1",
+        page_count: 0,
+        html_content: "",
+      };
+
+      const handleStreamEvent = (ev) => {
+        try {
+          if (!ev || typeof ev !== "object") return;
+          armStreamStallGuard();
+
+          if (ev.type === "status") {
+            if (streamStatusText && ev.message) streamStatusText.textContent = ev.message;
+            if (ev.message) setTargetStatus(ev.message);
+          } else if (ev.type === "meta") {
+            streamTotalChunks = Math.max(1, Number(ev.total_chunks || 1));
+            currentDraft.title = ev.title || currentDraft.title;
+            currentDraft.source_type = ev.source_type || currentDraft.source_type;
+            currentDraft.source_ref = ev.source_ref || currentDraft.source_ref;
+            currentDraft.page_count = Number(ev.page_count || 0);
+
+            const countLabel = formatMediaCountLabel(ev);
+            if (streamMetaPill && countLabel) {
+              streamMetaPill.textContent = countLabel;
+              streamMetaPill.classList.remove("hidden");
+            }
+            if (selectedFileSize && countLabel) {
+              const badgeInfo = getSourceBadgeInfo(ev.source_type || primaryCategory);
+              selectedFileSize.textContent = `${badgeInfo.label} • ${formatBytesReadable(primaryFile.size)} • ${countLabel}`;
+            }
+            if (ev.warning) {
+              showUploadWarning(ev.warning);
+            }
+            if (noteTitleInput && !noteTitleInput.value.trim() && ev.title) {
+              noteTitleInput.value = String(ev.title).slice(0, 80);
+            }
+            if (isAvMedia && activeMediaPlayerSlot) {
+              activeMediaBlobUrl = URL.createObjectURL(primaryFile);
+              const playerTag =
+                primaryCategory === "video"
+                  ? `<video controls playsinline src="${activeMediaBlobUrl}"></video>`
+                  : `<audio controls src="${activeMediaBlobUrl}"></audio>`;
+              activeMediaPlayerSlot.innerHTML = `
+                <div class="active-media-player-header">
+                  <span>${primaryCategory === "video" ? "🎬" : "🎧"} ${escapeHtml(primaryFile.name)} — Click any [MM:SS] badge below to jump</span>
+                </div>
+                ${playerTag}
+              `;
+              activeMediaPlayerSlot.classList.remove("hidden");
+            }
+          } else if (ev.type === "chunk") {
+            const cIdx = Number(ev.chunk_index || 1);
+            const cTotal = Math.max(1, Number(ev.total_chunks || streamTotalChunks || 1));
+            const chunkHtml = resolveStaticMediaUrls(String(ev.html_content || ""));
+
+            if (!hasAppendedChunk) {
+              hasAppendedChunk = true;
+              targetState.notesHtml = "";
+              if (selectedMode === targetMode && notesDisplay) {
+                notesDisplay.innerHTML = "";
+              }
+            }
+
+            const badgeHtml = cTotal > 1 ? `<div class="stream-chunk-badge">Part ${cIdx} / ${cTotal}</div>` : "";
+            const wrappedChunk = `<div class="stream-chunk" data-chunk-index="${cIdx}">${badgeHtml}${chunkHtml}</div>`;
+
+            targetState.notesHtml += wrappedChunk;
+            targetState.hasContent = true;
+            currentDraft.html_content += (currentDraft.html_content ? "\n" : "") + chunkHtml;
+
+            if (selectedMode === targetMode && notesDisplay) {
+              notesDisplay.insertAdjacentHTML("beforeend", wrappedChunk);
+              if (cIdx === 1) autoSuggestTitle();
+            }
+
+            streamCompletedCount += 1;
+            const pct = Math.min(100, Math.round((streamCompletedCount / cTotal) * 100));
+            if (streamProgressFill) streamProgressFill.style.width = `${pct}%`;
+          } else if (ev.type === "chunk_error") {
+            if (!hasAppendedChunk) {
+              hasAppendedChunk = true;
+              targetState.notesHtml = "";
+              if (selectedMode === targetMode && notesDisplay) {
+                notesDisplay.innerHTML = "";
+              }
+            }
+            const cIdx = Number(ev.chunk_index || 1);
+            const errCard = `<div class="stream-chunk-error">Part ${cIdx} could not be generated: ${escapeHtml(ev.message || "Unknown error")}</div>`;
+            targetState.notesHtml += errCard;
+            if (selectedMode === targetMode && notesDisplay) {
+              notesDisplay.insertAdjacentHTML("beforeend", errCard);
+            }
+          } else if (ev.type === "done") {
+            streamDoneEvent = ev;
+            if (streamStopBtn) streamStopBtn.classList.add("hidden");
+            const doneTotal = Math.max(1, Number(ev.total_chunks || streamTotalChunks || 1));
+            const doneCompleted = Number(ev.completed_chunks || streamCompletedCount);
+            const doneFailed = Number(ev.failed_chunks || 0);
+            if (streamProgressFill) {
+              streamProgressFill.style.width = `${Math.min(100, Math.round((doneCompleted / doneTotal) * 100))}%`;
+            }
+
+            const totalSec = ((Date.now() - startTime) / 1000).toFixed(1);
+            const countLabel = formatMediaCountLabel(ev);
+            const countPart = countLabel ? ` | ${countLabel}` : "";
+            const statusSummary = ev.partial
+              ? `Partial: ${doneCompleted}/${doneTotal} sections (${doneFailed} failed)`
+              : `Completed: ${doneCompleted}/${doneTotal} ${doneTotal === 1 ? "section" : "sections"}`;
+
+            if (streamStatusText) streamStatusText.textContent = statusSummary;
+            setTargetStatus(`${statusSummary} (${totalSec}s${countPart}) — click "Save to Notes" to store in library.`);
+            markModeReady(targetMode, targetState.hasContent);
+            if (targetState.hasContent) {
+              setDraftStatus("unsaved");
+            }
+          }
+        } catch (evErr) {
+          console.error("handleStreamEvent error:", evErr);
+        }
+      };
+
+      try {
+        const fd = new FormData();
+        fd.append("file", primaryFile);
+        fd.append("subject", (noteSubjectInput && noteSubjectInput.value.trim()) || "General");
+        fd.append("unit", (noteUnitInput && noteUnitInput.value.trim()) || "Unit 1");
+        fd.append("custom_title", (noteTitleInput && noteTitleInput.value.trim()) || "");
+        fd.append("mode", targetMode);
+        fd.append("start_page", String(startPage || 1));
+        fd.append("end_page", String(endPage || 0));
+
+        armStreamStallGuard();
+        const res = await fetch(`${API_BASE}/extract-media-stream`, {
+          method: "POST",
+          body: fd,
+          signal: activeStreamAbortController.signal,
+        });
+
+        if (!res.ok) {
+          let errMsg = `HTTP ${res.status}`;
+          try {
+            const errJson = await res.json();
+            if (errJson && errJson.message) errMsg = errJson.message;
+          } catch (_) {
+            try {
+              const txt = await res.text();
+              if (txt) errMsg = txt.slice(0, 200);
+            } catch (_2) {}
+          }
+          throw new Error(errMsg);
+        }
+
+        if (res.body && typeof res.body.getReader === "function") {
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder("utf-8");
+          let buffer = "";
+
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split("\n");
+            buffer = lines.pop() || "";
+            for (const line of lines) {
+              const trimmed = line.trim();
+              if (!trimmed) continue;
+              try {
+                handleStreamEvent(JSON.parse(trimmed));
+              } catch (parseErr) {
+                console.warn("Skipped malformed NDJSON line:", parseErr);
+              }
+            }
+          }
+
+          buffer += decoder.decode();
+          if (buffer.trim()) {
+            try {
+              handleStreamEvent(JSON.parse(buffer.trim()));
+            } catch (tailErr) {
+              console.warn("Skipped trailing NDJSON line:", tailErr);
+            }
+          }
+        } else {
+          // Non-streaming fallback
+          const data = await res.json();
+          if (data.status === "error") throw new Error(data.message || "Extraction failed");
+          handleStreamEvent({ type: "meta", ...data, total_chunks: 1 });
+          handleStreamEvent({ type: "chunk", chunk_index: 1, total_chunks: 1, html_content: data.html_content || data.content_html || "" });
+          handleStreamEvent({ type: "done", ...data, total_chunks: 1, completed_chunks: 1, failed_chunks: 0 });
+        }
+
+        if (!streamDoneEvent && hasAppendedChunk) {
+          if (streamStopBtn) streamStopBtn.classList.add("hidden");
+          setDraftStatus("unsaved");
+          markModeReady(targetMode, targetState.hasContent);
+        }
+      } catch (err) {
+        if (err && err.name === "AbortError") {
+          if (streamStopBtn) streamStopBtn.classList.add("hidden");
+          const partialMsg = hasAppendedChunk
+            ? `Stopped by user — ${streamCompletedCount} section(s) kept.`
+            : "Stopped by user.";
+          if (streamStatusText) streamStatusText.textContent = partialMsg;
+          setTargetStatus(partialMsg);
+          if (hasAppendedChunk) {
+            setDraftStatus("unsaved");
+            if (draftStatusPill) draftStatusPill.textContent = "Unsaved Draft (Partial)";
+            markModeReady(targetMode, targetState.hasContent);
+          } else {
+            setTargetNotes(DEFAULT_EMPTY_NOTES[targetMode], false);
+          }
+        } else {
+          console.error("extract-media-stream error:", err);
+          if (streamStopBtn) streamStopBtn.classList.add("hidden");
+          if (streamStatusText) streamStatusText.textContent = `Error: ${err.message}`;
+          if (!hasAppendedChunk) {
+            setTargetNotes(`<div class="error-state">${escapeHtml(err.message)}</div>`, false);
+          }
+          setTargetStatus(`Error: ${err.message}`);
+        }
+      } finally {
+        clearStreamStallGuard();
+        activeStreamAbortController = null;
+      }
+      return;
+    }
 
     if (targetMode === "exact") {
       targetState.hasVisual = false;
@@ -2296,10 +3220,19 @@ extractBtn.addEventListener("click", async () => {
 });
 
 // Load folders and saved notes automatically on page open
-document.addEventListener("DOMContentLoaded", () => {
+function initApp() {
   try {
+    setMediaCategory("all");
     loadFolders();
     loadSavedNotes();
+  } catch (err) {
+    console.error("initApp error:", err);
+  }
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  try {
+    initApp();
   } catch (err) {
     console.error("DOMContentLoaded init error:", err);
   }

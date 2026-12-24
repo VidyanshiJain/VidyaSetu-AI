@@ -18,11 +18,19 @@ except ImportError:
 
 load_dotenv()
 
+GEMINI_REQUEST_TIMEOUT_MS = 100_000  # 100s hard HTTP timeout per attempt
+
 try:
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
         raise ValueError("GEMINI_API_KEY .env file mein nahi mili.")
-    client = genai.Client(api_key=api_key)
+    client = genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(
+            timeout=GEMINI_REQUEST_TIMEOUT_MS,
+            retry_options=types.HttpRetryOptions(attempts=1),
+        ),
+    )
 except Exception as e:
     print(f"Gemini Client setup error: {e}", flush=True)
     client = None
@@ -34,7 +42,7 @@ def test_gemini() -> str:
             raise RuntimeError("Gemini client initialize nahi hua hai. Apni .env API key check karein.")
         response = client.models.generate_content(
             model="gemini-3.1-flash-lite",
-            contents="VidyaSetuAI app ke liye ek short welcome message likho."
+            contents="VidyaSetu-AI app ke liye ek short welcome message likho."
         )
         return response.text
     except Exception as e:
@@ -104,6 +112,7 @@ def _call_model_with_fallback(
     max_output_tokens: int,
     task_label: str,
     expect_json: bool = False,
+    status_callback=None,
 ):
     if client is None:
         raise RuntimeError("Gemini client ready nahi hai. .env mein GEMINI_API_KEY check karein.")
@@ -113,25 +122,38 @@ def _call_model_with_fallback(
     if not clean_parts:
         raise ValueError(f"[{task_label}] Empty prompt/parts passed to Gemini.")
 
-    last_error = None
+    def _notify(msg: str):
+        if callable(status_callback):
+            try:
+                status_callback(msg)
+            except Exception:
+                pass
 
-    for model_name in models_to_try:
+    last_error = None
+    total_models = len(models_to_try or [])
+
+    for model_idx, model_name in enumerate(models_to_try, start=1):
         use_thinking = thinking_budget is not None
         use_json_mime = bool(expect_json)
-        rate_limit_retried = False
+        transient_retried = False
 
-        for _attempt in range(4):
+        for attempt in range(1, 4):
             start = time.time()
             try:
                 print(
-                    f"[{task_label}] Trying model: {model_name} "
-                    f"(thinking={use_thinking}, json_mime={use_json_mime})",
+                    f"[{task_label}] Attempt {attempt} with {model_name} "
+                    f"(model {model_idx}/{total_models}, thinking={use_thinking}, json_mime={use_json_mime}, timeout_ms={GEMINI_REQUEST_TIMEOUT_MS})",
                     flush=True,
                 )
+                _notify(f"Waiting on {model_name}...")
 
                 config_kwargs = {
                     "temperature": 0.2,
                     "max_output_tokens": max_output_tokens,
+                    "http_options": types.HttpOptions(
+                        timeout=GEMINI_REQUEST_TIMEOUT_MS,
+                        retry_options=types.HttpRetryOptions(attempts=1),
+                    ),
                 }
                 if use_thinking:
                     config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=thinking_budget)
@@ -157,11 +179,21 @@ def _call_model_with_fallback(
             except Exception as e:
                 elapsed = round(time.time() - start, 2)
                 err_str = str(e).upper()
-                print(f"[{task_label}] {model_name} failed after {elapsed}s: {e}", flush=True)
+                print(f"[{task_label}] {model_name} attempt {attempt} failed after {elapsed}s: {e}", flush=True)
                 last_error = e
 
                 is_bad_request = ("400" in err_str) or ("INVALID_ARGUMENT" in err_str)
-                is_rate_limit = ("429" in err_str) or ("RESOURCE_EXHAUSTED" in err_str)
+                is_rate_or_busy = (
+                    ("429" in err_str)
+                    or ("RESOURCE_EXHAUSTED" in err_str)
+                    or ("503" in err_str)
+                    or ("UNAVAILABLE" in err_str)
+                )
+                is_timeout = (
+                    ("TIMEOUT" in err_str)
+                    or ("TIMED OUT" in err_str)
+                    or ("DEADLINE_EXCEEDED" in err_str)
+                )
 
                 if is_bad_request:
                     if use_thinking:
@@ -172,12 +204,20 @@ def _call_model_with_fallback(
                         continue
                     break
 
-                if is_rate_limit and not rate_limit_retried:
-                    rate_limit_retried = True
-                    print(f"[{task_label}] Rate limit (429) hit — waiting 3s before retry...", flush=True)
-                    time.sleep(3)
+                if is_timeout:
+                    print(f"[{task_label}] {model_name} timed out after {elapsed}s — moving to fallback model.", flush=True)
+                    _notify(f"{model_name} timed out — trying fallback model...")
+                    break
+
+                if is_rate_or_busy and not transient_retried:
+                    transient_retried = True
+                    print(f"[{task_label}] Rate limit / server busy — waiting 2.5s before retry...", flush=True)
+                    _notify(f"Server busy on {model_name} — retrying...")
+                    time.sleep(2.5)
                     continue
 
+                if model_idx < total_models:
+                    _notify(f"{model_name} failed — trying fallback model...")
                 break
 
     raise last_error if last_error else RuntimeError(f"[{task_label}] Saare AI models fail ho gaye.")

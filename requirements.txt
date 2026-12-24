@@ -6,6 +6,9 @@ google-genai
 pillow
 pymupdf
 youtube-transcript-api
+python-docx
+python-pptx
+docx2pdf
 
 
 

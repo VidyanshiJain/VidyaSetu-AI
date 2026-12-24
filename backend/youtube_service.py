@@ -73,7 +73,7 @@ def fetch_youtube_metadata(url: str) -> dict:
             )
             req = urllib.request.Request(
                 oembed_url,
-                headers={"User-Agent": "VidyaSetuAI/1.0"},
+                headers={"User-Agent": "VidyaSetu-AI/1.0"},
             )
             with urllib.request.urlopen(req, timeout=6) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
