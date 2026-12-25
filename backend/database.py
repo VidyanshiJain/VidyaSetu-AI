@@ -155,6 +155,67 @@ def init_db() -> None:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS quizzes (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL,
+                    scope_type TEXT NOT NULL,
+                    note_id INTEGER DEFAULT NULL,
+                    folder_id INTEGER DEFAULT NULL,
+                    subject TEXT DEFAULT NULL,
+                    difficulty TEXT NOT NULL DEFAULT 'mixed',
+                    num_questions INTEGER NOT NULL,
+                    time_limit_seconds INTEGER NOT NULL DEFAULT 0,
+                    questions_json TEXT NOT NULL,
+                    note_ids_json TEXT DEFAULT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            try:
+                q_cols = {
+                    row["name"]
+                    for row in conn.execute("PRAGMA table_info(quizzes)").fetchall()
+                }
+                if "note_ids_json" not in q_cols:
+                    conn.execute("ALTER TABLE quizzes ADD COLUMN note_ids_json TEXT DEFAULT NULL")
+            except Exception as q_mig_err:
+                print(f"Quizzes table migration check error: {q_mig_err}", flush=True)
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS quiz_attempts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    quiz_id INTEGER NOT NULL REFERENCES quizzes(id) ON DELETE CASCADE,
+                    answers_json TEXT NOT NULL,
+                    score INTEGER NOT NULL,
+                    total_questions INTEGER NOT NULL,
+                    percentage REAL NOT NULL,
+                    time_taken_seconds INTEGER NOT NULL DEFAULT 0,
+                    timed_out INTEGER NOT NULL DEFAULT 0,
+                    submitted_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS sample_papers (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL,
+                    subject TEXT DEFAULT '',
+                    source_mode TEXT NOT NULL,
+                    source_filenames_json TEXT DEFAULT '[]',
+                    note_ids_json TEXT DEFAULT '[]',
+                    pattern_summary TEXT DEFAULT '',
+                    total_marks INTEGER NOT NULL,
+                    duration_minutes INTEGER NOT NULL,
+                    include_answer_key INTEGER NOT NULL DEFAULT 1,
+                    paper_json TEXT NOT NULL,
+                    answer_key_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
             conn.commit()
     except Exception as e:
         traceback.print_exc()
@@ -962,6 +1023,643 @@ def upsert_summary_mindmap(
                 "created_at": sm_dict["created_at"],
                 "updated_at": sm_dict["updated_at"],
             }
+    except Exception as e:
+        traceback.print_exc()
+        raise e
+
+
+
+# ================= PHASE 7A: TIMED MCQ QUIZZES CRUD =================
+def get_scope_notes_for_quiz(
+    scope_type: str,
+    note_id: int = None,
+    folder_id: int = None,
+    subject: str = None,
+    note_ids: list[int] = None,
+) -> tuple[str, list[dict]]:
+    """Collect notes for 'selected', 'note', 'folder' (including recursive subfolders), or 'subject' scope."""
+    try:
+        clean_scope = (scope_type or "").strip().lower()
+        with _get_connection() as conn:
+            if clean_scope == "selected":
+                clean_ids = []
+                for nid in (note_ids or []):
+                    try:
+                        val = int(nid)
+                        if val > 0 and val not in clean_ids:
+                            clean_ids.append(val)
+                    except Exception:
+                        continue
+                if not clean_ids:
+                    raise ValueError("Please select at least one note.")
+                placeholders = ",".join("?" for _ in clean_ids)
+                rows = conn.execute(
+                    f"SELECT * FROM notes WHERE id IN ({placeholders}) ORDER BY updated_at DESC, id DESC",
+                    tuple(clean_ids),
+                ).fetchall()
+                matched = [dict(r) for r in rows]
+                if not matched:
+                    raise ValueError("None of the selected notes were found.")
+                if len(matched) == 1:
+                    default_title = f"{matched[0].get('title') or 'Note'} Quiz"
+                else:
+                    default_title = f"{len(matched)} Selected Notes Quiz"
+                return default_title, matched
+
+            if clean_scope == "note":
+                if not note_id:
+                    raise ValueError("note_id is required for 'note' quiz scope.")
+                row = conn.execute("SELECT * FROM notes WHERE id = ?", (int(note_id),)).fetchone()
+                if not row:
+                    raise ValueError(f"Note {note_id} not found.")
+                n = dict(row)
+                return str(n.get("title") or "Note Quiz"), [n]
+
+            if clean_scope == "folder":
+                if not folder_id:
+                    raise ValueError("folder_id is required for 'folder' quiz scope.")
+                all_folders = [dict(r) for r in conn.execute("SELECT id, subject, unit, parent_id FROM folders").fetchall()]
+                by_id = {int(f["id"]): f for f in all_folders}
+                target_folder = by_id.get(int(folder_id))
+                if not target_folder:
+                    raise ValueError(f"Folder {folder_id} not found.")
+
+                # Collect target folder + all recursive descendant folders
+                children_map: dict[int, list[int]] = {}
+                for f in all_folders:
+                    pid = f.get("parent_id")
+                    if pid is not None:
+                        children_map.setdefault(int(pid), []).append(int(f["id"]))
+
+                queue = [int(folder_id)]
+                collected_ids = set()
+                while queue:
+                    curr = queue.pop(0)
+                    if curr in collected_ids:
+                        continue
+                    collected_ids.add(curr)
+                    queue.extend(children_map.get(curr, []))
+
+                matched_notes = []
+                for fid in collected_ids:
+                    f_obj = by_id.get(fid)
+                    if not f_obj:
+                        continue
+                    rows = conn.execute(
+                        "SELECT * FROM notes WHERE subject = ? AND unit = ? ORDER BY updated_at DESC, id DESC",
+                        (f_obj["subject"], f_obj["unit"]),
+                    ).fetchall()
+                    matched_notes.extend(dict(r) for r in rows)
+
+                folder_label = (
+                    target_folder["unit"]
+                    if target_folder.get("parent_id") is not None
+                    else f"{target_folder['subject']} — {target_folder['unit']}"
+                )
+                return f"{folder_label} Quiz", matched_notes
+
+            if clean_scope == "subject":
+                clean_subj = (subject or "").strip()
+                if not clean_subj:
+                    raise ValueError("subject is required for 'subject' quiz scope.")
+                rows = conn.execute(
+                    "SELECT * FROM notes WHERE LOWER(TRIM(subject)) = ? ORDER BY updated_at DESC, id DESC",
+                    (clean_subj.lower(),),
+                ).fetchall()
+                return f"{clean_subj} Quiz", [dict(r) for r in rows]
+
+            raise ValueError("Invalid scope_type. Must be 'selected', 'note', 'folder', or 'subject'.")
+    except ValueError:
+        raise
+    except Exception as e:
+        traceback.print_exc()
+        raise e
+
+
+def sanitize_quiz_for_play(quiz: dict) -> dict:
+    """Strip correct_index, explanation, and source_excerpt from quiz questions for active play."""
+    try:
+        questions = quiz.get("questions")
+        if not isinstance(questions, list):
+            questions = json.loads(quiz.get("questions_json") or "[]")
+        sanitized_qs = [
+            {
+                "id": int(q.get("id", idx + 1)),
+                "question": str(q.get("question") or ""),
+                "options": list(q.get("options") or []),
+                "topic": str(q.get("topic") or ""),
+            }
+            for idx, q in enumerate(questions)
+        ]
+        raw_note_ids = quiz.get("note_ids")
+        if not isinstance(raw_note_ids, list):
+            try:
+                raw_note_ids = json.loads(quiz.get("note_ids_json") or "[]")
+            except Exception:
+                raw_note_ids = []
+        return {
+            "id": int(quiz["id"]),
+            "title": str(quiz.get("title") or "Quiz"),
+            "scope_type": str(quiz.get("scope_type") or "note"),
+            "note_id": quiz.get("note_id"),
+            "note_ids": raw_note_ids,
+            "folder_id": quiz.get("folder_id"),
+            "subject": quiz.get("subject"),
+            "difficulty": str(quiz.get("difficulty") or "mixed"),
+            "num_questions": int(quiz.get("num_questions") or len(sanitized_qs)),
+            "time_limit_seconds": int(quiz.get("time_limit_seconds") or 0),
+            "created_at": str(quiz.get("created_at") or ""),
+            "questions": sanitized_qs,
+        }
+    except Exception as e:
+        traceback.print_exc()
+        raise e
+
+
+def create_quiz(
+    title: str,
+    scope_type: str,
+    note_id: int,
+    folder_id: int,
+    subject: str,
+    difficulty: str,
+    num_questions: int,
+    time_limit_seconds: int,
+    questions_list: list[dict],
+    note_ids: list[int] = None,
+) -> dict:
+    """Insert a new quiz into quizzes and return the stored record."""
+    try:
+        now = _now_iso()
+        q_json = json.dumps(questions_list or [], ensure_ascii=False)
+        clean_note_ids = [int(x) for x in (note_ids or []) if x is not None]
+        if not clean_note_ids and note_id is not None:
+            clean_note_ids = [int(note_id)]
+        nids_json = json.dumps(clean_note_ids) if clean_note_ids else None
+        with _get_connection() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO quizzes (
+                    title, scope_type, note_id, folder_id, subject,
+                    difficulty, num_questions, time_limit_seconds, questions_json, note_ids_json, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    (title or "Study Quiz").strip(),
+                    scope_type,
+                    note_id,
+                    folder_id,
+                    subject,
+                    difficulty,
+                    len(questions_list),
+                    max(0, int(time_limit_seconds or 0)),
+                    q_json,
+                    nids_json,
+                    now,
+                ),
+            )
+            conn.commit()
+            quiz_id = int(cursor.lastrowid)
+        return get_quiz_by_id(quiz_id)
+    except Exception as e:
+        traceback.print_exc()
+        raise e
+
+
+def get_quiz_by_id(quiz_id: int):
+    """Return full quiz record with parsed questions list (or None)."""
+    try:
+        with _get_connection() as conn:
+            row = conn.execute("SELECT * FROM quizzes WHERE id = ?", (int(quiz_id),)).fetchone()
+            if not row:
+                return None
+            q = dict(row)
+            try:
+                q["questions"] = json.loads(q.get("questions_json") or "[]")
+            except Exception:
+                q["questions"] = []
+            return q
+    except Exception as e:
+        traceback.print_exc()
+        raise e
+
+
+def list_quizzes(note_id: int = None, folder_id: int = None, subject: str = None) -> list[dict]:
+    """List saved quizzes (newest first) with attempt stats, without answer keys."""
+    try:
+        sql = """
+            SELECT
+                q.id, q.title, q.scope_type, q.note_id, q.folder_id, q.subject,
+                q.difficulty, q.num_questions, q.time_limit_seconds, q.note_ids_json, q.created_at,
+                COUNT(a.id) AS attempt_count,
+                MAX(a.percentage) AS best_score_pct,
+                (
+                    SELECT a2.percentage
+                    FROM quiz_attempts a2
+                    WHERE a2.quiz_id = q.id
+                    ORDER BY a2.submitted_at DESC, a2.id DESC
+                    LIMIT 1
+                ) AS last_score_pct,
+                (
+                    SELECT a3.id
+                    FROM quiz_attempts a3
+                    WHERE a3.quiz_id = q.id
+                    ORDER BY a3.submitted_at DESC, a3.id DESC
+                    LIMIT 1
+                ) AS last_attempt_id
+            FROM quizzes q
+            LEFT JOIN quiz_attempts a ON a.quiz_id = q.id
+            WHERE 1=1
+        """
+        params = []
+        if note_id is not None:
+            sql += " AND q.note_id = ?"
+            params.append(int(note_id))
+        if folder_id is not None:
+            sql += " AND q.folder_id = ?"
+            params.append(int(folder_id))
+        if subject is not None and subject.strip():
+            sql += " AND LOWER(TRIM(q.subject)) = ?"
+            params.append(subject.strip().lower())
+
+        sql += " GROUP BY q.id ORDER BY q.created_at DESC, q.id DESC"
+        with _get_connection() as conn:
+            rows = conn.execute(sql, tuple(params)).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                try:
+                    d["note_ids"] = json.loads(d.get("note_ids_json") or "[]") if d.get("note_ids_json") else ([] if d.get("note_id") is None else [int(d["note_id"])])
+                except Exception:
+                    d["note_ids"] = []
+                d["attempt_count"] = int(d.get("attempt_count") or 0)
+                d["best_score_pct"] = round(float(d["best_score_pct"]), 1) if d.get("best_score_pct") is not None else None
+                d["last_score_pct"] = round(float(d["last_score_pct"]), 1) if d.get("last_score_pct") is not None else None
+                out.append(d)
+            return out
+    except Exception as e:
+        traceback.print_exc()
+        raise e
+
+
+def _grade_quiz_answers(questions: list[dict], answers: dict) -> dict:
+    """Compute server-side score and per-question review results."""
+    score = 0
+    correct_count = 0
+    wrong_count = 0
+    unanswered_count = 0
+    results = []
+    safe_answers = answers if isinstance(answers, dict) else {}
+
+    for idx, q in enumerate(questions):
+        qid = int(q.get("id", idx + 1))
+        raw_sel = safe_answers.get(str(qid), safe_answers.get(qid, None))
+        selected_idx = int(raw_sel) if isinstance(raw_sel, (int, float)) and not isinstance(raw_sel, bool) and 0 <= int(raw_sel) <= 3 else None
+        if selected_idx is None and isinstance(raw_sel, str) and raw_sel.strip().isdigit():
+            val = int(raw_sel.strip())
+            if 0 <= val <= 3:
+                selected_idx = val
+
+        correct_idx = int(q.get("correct_index", 0))
+        is_correct = selected_idx is not None and selected_idx == correct_idx
+
+        if selected_idx is None:
+            unanswered_count += 1
+        elif is_correct:
+            correct_count += 1
+            score += 1
+        else:
+            wrong_count += 1
+
+        results.append({
+            "id": qid,
+            "question": str(q.get("question") or ""),
+            "options": list(q.get("options") or []),
+            "topic": str(q.get("topic") or ""),
+            "selected_index": selected_idx,
+            "correct_index": correct_idx,
+            "is_correct": is_correct,
+            "explanation": str(q.get("explanation") or ""),
+            "source_excerpt": str(q.get("source_excerpt") or ""),
+        })
+
+    total = len(questions)
+    percentage = round((score / total) * 100.0, 1) if total > 0 else 0.0
+    return {
+        "score": score,
+        "total_questions": total,
+        "percentage": percentage,
+        "correct_count": correct_count,
+        "wrong_count": wrong_count,
+        "unanswered_count": unanswered_count,
+        "results": results,
+    }
+
+
+def submit_quiz_attempt(
+    quiz_id: int,
+    answers: dict,
+    time_taken_seconds: int = 0,
+    timed_out: bool = False,
+):
+    """Grade answers on the server, persist quiz_attempts row, and return full review payload."""
+    try:
+        quiz = get_quiz_by_id(quiz_id)
+        if not quiz:
+            return None
+        questions = quiz.get("questions") or []
+        graded = _grade_quiz_answers(questions, answers)
+        now = _now_iso()
+        clean_time = max(0, int(time_taken_seconds or 0))
+        timed_out_int = 1 if timed_out else 0
+        ans_json = json.dumps({str(k): v for k, v in (answers or {}).items()})
+
+        with _get_connection() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO quiz_attempts (
+                    quiz_id, answers_json, score, total_questions, percentage,
+                    time_taken_seconds, timed_out, submitted_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(quiz_id),
+                    ans_json,
+                    graded["score"],
+                    graded["total_questions"],
+                    graded["percentage"],
+                    clean_time,
+                    timed_out_int,
+                    now,
+                ),
+            )
+            conn.commit()
+            attempt_id = int(cursor.lastrowid)
+
+        return {
+            "attempt_id": attempt_id,
+            "quiz_id": int(quiz_id),
+            "quiz_title": str(quiz.get("title") or "Quiz"),
+            "time_taken_seconds": clean_time,
+            "timed_out": bool(timed_out),
+            "submitted_at": now,
+            **graded,
+        }
+    except Exception as e:
+        traceback.print_exc()
+        raise e
+
+
+def list_quiz_attempts(quiz_id: int) -> list[dict]:
+    """Return attempt summaries (newest first) for a quiz."""
+    try:
+        with _get_connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, quiz_id, score, total_questions, percentage, time_taken_seconds, timed_out, submitted_at
+                FROM quiz_attempts
+                WHERE quiz_id = ?
+                ORDER BY submitted_at DESC, id DESC
+                """,
+                (int(quiz_id),),
+            ).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["timed_out"] = bool(d.get("timed_out", 0))
+                out.append(d)
+            return out
+    except Exception as e:
+        traceback.print_exc()
+        raise e
+
+
+def get_quiz_attempt_detail(quiz_id: int, attempt_id: int):
+    """Return full review breakdown for a specific past quiz attempt."""
+    try:
+        quiz = get_quiz_by_id(quiz_id)
+        if not quiz:
+            return None
+        with _get_connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM quiz_attempts WHERE id = ? AND quiz_id = ?",
+                (int(attempt_id), int(quiz_id)),
+            ).fetchone()
+            if not row:
+                return None
+            att = dict(row)
+        try:
+            answers = json.loads(att.get("answers_json") or "{}")
+        except Exception:
+            answers = {}
+        graded = _grade_quiz_answers(quiz.get("questions") or [], answers)
+        return {
+            "attempt_id": int(att["id"]),
+            "quiz_id": int(quiz_id),
+            "quiz_title": str(quiz.get("title") or "Quiz"),
+            "time_taken_seconds": int(att.get("time_taken_seconds") or 0),
+            "timed_out": bool(att.get("timed_out", 0)),
+            "submitted_at": str(att.get("submitted_at") or ""),
+            **graded,
+        }
+    except Exception as e:
+        traceback.print_exc()
+        raise e
+
+
+def delete_quiz(quiz_id: int) -> bool:
+    """Delete a quiz and its quiz_attempts explicitly inside a transaction."""
+    try:
+        with _get_connection() as conn:
+            conn.execute("DELETE FROM quiz_attempts WHERE quiz_id = ?", (int(quiz_id),))
+            cursor = conn.execute("DELETE FROM quizzes WHERE id = ?", (int(quiz_id),))
+            conn.commit()
+            return cursor.rowcount > 0
+    except Exception as e:
+        traceback.print_exc()
+        raise e
+
+
+# =========================================================================
+# SAMPLE PAPERS CRUD HELPERS
+# =========================================================================
+
+
+def get_notes_by_ids(note_ids: list[int]) -> list[dict]:
+    """Fetch saved notes matching a list of IDs."""
+    try:
+        clean_ids = []
+        for nid in (note_ids or []):
+            try:
+                val = int(nid)
+                if val > 0 and val not in clean_ids:
+                    clean_ids.append(val)
+            except Exception:
+                continue
+        if not clean_ids:
+            return []
+        placeholders = ",".join("?" for _ in clean_ids)
+        with _get_connection() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM notes WHERE id IN ({placeholders}) ORDER BY updated_at DESC, id DESC",
+                tuple(clean_ids),
+            ).fetchall()
+            return [dict(r) for r in rows]
+    except Exception as e:
+        traceback.print_exc()
+        raise e
+
+
+def create_sample_paper(
+    title: str,
+    subject: str,
+    source_mode: str,
+    source_filenames: list[str],
+    note_ids: list[int],
+    pattern_summary: str,
+    total_marks: int,
+    duration_minutes: int,
+    include_answer_key: bool,
+    paper: dict,
+    answer_key: list[dict],
+) -> dict:
+    """Insert a new sample paper into sample_papers and return the full record."""
+    try:
+        now = _now_iso()
+        fn_json = json.dumps(list(source_filenames or []), ensure_ascii=False)
+        nids_json = json.dumps([int(x) for x in (note_ids or []) if x is not None])
+        paper_json = json.dumps(paper or {}, ensure_ascii=False)
+        ak_json = json.dumps(answer_key or [], ensure_ascii=False)
+
+        with _get_connection() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO sample_papers (
+                    title, subject, source_mode, source_filenames_json, note_ids_json,
+                    pattern_summary, total_marks, duration_minutes, include_answer_key,
+                    paper_json, answer_key_json, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    (title or "Sample Question Paper").strip(),
+                    (subject or "").strip(),
+                    source_mode,
+                    fn_json,
+                    nids_json,
+                    (pattern_summary or "").strip(),
+                    int(total_marks or 50),
+                    int(duration_minutes or 90),
+                    1 if include_answer_key else 0,
+                    paper_json,
+                    ak_json,
+                    now,
+                ),
+            )
+            conn.commit()
+            paper_id = int(cursor.lastrowid)
+        return get_sample_paper_by_id(paper_id)
+    except Exception as e:
+        traceback.print_exc()
+        raise e
+
+
+def list_sample_papers() -> list[dict]:
+    """List saved sample papers (newest first) with summary metadata."""
+    try:
+        with _get_connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, title, subject, source_mode, source_filenames_json, note_ids_json,
+                       pattern_summary, total_marks, duration_minutes, include_answer_key, created_at
+                FROM sample_papers
+                ORDER BY created_at DESC, id DESC
+                """
+            ).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                try:
+                    d["source_filenames"] = json.loads(d.get("source_filenames_json") or "[]")
+                except Exception:
+                    d["source_filenames"] = []
+                try:
+                    d["note_ids"] = json.loads(d.get("note_ids_json") or "[]")
+                except Exception:
+                    d["note_ids"] = []
+                d["include_answer_key"] = bool(d.get("include_answer_key", 1))
+                out.append(d)
+            return out
+    except Exception as e:
+        traceback.print_exc()
+        raise e
+
+
+def get_sample_paper_by_id(paper_id: int):
+    """Return full sample paper record including parsed paper and answer_key (or None)."""
+    try:
+        with _get_connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM sample_papers WHERE id = ?",
+                (int(paper_id),),
+            ).fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            try:
+                d["source_filenames"] = json.loads(d.get("source_filenames_json") or "[]")
+            except Exception:
+                d["source_filenames"] = []
+            try:
+                d["note_ids"] = json.loads(d.get("note_ids_json") or "[]")
+            except Exception:
+                d["note_ids"] = []
+            try:
+                d["paper"] = json.loads(d.get("paper_json") or "{}")
+            except Exception:
+                d["paper"] = {}
+            try:
+                d["answer_key"] = json.loads(d.get("answer_key_json") or "[]")
+            except Exception:
+                d["answer_key"] = []
+            d["include_answer_key"] = bool(d.get("include_answer_key", 1))
+            return d
+    except Exception as e:
+        traceback.print_exc()
+        raise e
+
+
+def delete_sample_paper(paper_id: int) -> bool:
+    """Delete a sample paper by id. Returns True if deleted."""
+    try:
+        with _get_connection() as conn:
+            cursor = conn.execute("DELETE FROM sample_papers WHERE id = ?", (int(paper_id),))
+            conn.commit()
+            return cursor.rowcount > 0
+    except Exception as e:
+        traceback.print_exc()
+        raise e
+
+
+def update_sample_paper_answer_key(paper_id: int, answer_key: list[dict]):
+    """Update only answer_key_json and include_answer_key=1 for an existing sample paper."""
+    try:
+        ak_json = json.dumps(answer_key or [], ensure_ascii=False)
+        with _get_connection() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE sample_papers
+                SET answer_key_json = ?, include_answer_key = 1
+                WHERE id = ?
+                """,
+                (ak_json, int(paper_id)),
+            )
+            conn.commit()
+            if cursor.rowcount == 0:
+                return None
+        return get_sample_paper_by_id(paper_id)
     except Exception as e:
         traceback.print_exc()
         raise e

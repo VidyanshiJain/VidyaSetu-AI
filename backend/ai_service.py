@@ -1495,3 +1495,554 @@ def generate_summary_mindmap_from_note(note_title: str, note_html: str) -> dict:
     except Exception as e:
         traceback.print_exc()
         raise e
+
+
+
+# ================= PHASE 7A: TIMED MCQ QUIZ GENERATOR =================
+def generate_mcq_quiz_from_text(
+    source_text: str,
+    title: str = "Study Quiz",
+    num_questions: int = 10,
+    difficulty: str = "mixed",
+) -> dict:
+    """Generate a grounded MCQ quiz strictly from provided note content."""
+    try:
+        safe_count = max(5, min(int(num_questions or 10), 25))
+        clean_diff = (difficulty or "mixed").strip().lower()
+        if clean_diff not in {"easy", "medium", "hard", "mixed"}:
+            clean_diff = "mixed"
+
+        plain_text, truncated = _extract_clean_note_text(source_text, max_chars=45000)
+        if not plain_text or len(plain_text) < 80:
+            raise ValueError("Source content is too short to generate a quiz. Please add more study notes first.")
+
+        diff_guidance = {
+            "easy": "Focus on direct concepts, definitions, and clearly stated facts.",
+            "medium": "Focus on application, how/why reasoning, and concept relationships.",
+            "hard": "Focus on edge cases, subtle comparisons, and multi-step reasoning.",
+            "mixed": "Use a balanced blend of easy, medium, and hard questions.",
+        }[clean_diff]
+
+        prompt = (
+            f"Quiz Title: {title or 'Study Quiz'}\n"
+            f"Target Difficulty: {clean_diff.upper()} — {diff_guidance}\n"
+            f"Create strictly {safe_count} multiple-choice questions (MCQs) grounded ONLY in the provided study notes below.\n"
+            "STRICT QUIZ RULES:\n"
+            "- Do NOT fabricate facts outside the provided notes.\n"
+            "- Each question must have EXACTLY 4 distinct, plausible options (no absurd giveaway distractors, no duplicate options, and avoid overusing 'All of the above' / 'None of the above').\n"
+            "- Balance correct_index (0, 1, 2, 3) evenly across the quiz instead of clustering on 0/A.\n"
+            "- Include a crisp 1-2 sentence explanation justifying the correct option, a brief source_excerpt phrase/line from the notes, and a short 1-3 word topic tag.\n"
+            "- Return STRICTLY raw JSON as a JSON array (no markdown code fences, no prose):\n"
+            "[\n"
+            "  {\n"
+            '    "id": 1,\n'
+            '    "question": "...",\n'
+            '    "options": ["Option A", "Option B", "Option C", "Option D"],\n'
+            '    "correct_index": 0,\n'
+            '    "explanation": "1-2 sentence justification from the notes.",\n'
+            '    "source_excerpt": "Brief exact phrase from the notes.",\n'
+            '    "topic": "Short Topic"\n'
+            "  }\n"
+            "]\n\n"
+            f"STUDY NOTES:\n{plain_text}"
+        )
+
+        raw_text = _call_revision_gemini(
+            prompt=prompt,
+            task_label="PHASE7A_MCQ_QUIZ",
+            max_output_tokens=6144,
+            expect_json=True,
+        )
+        cleaned = _strip_code_fences(raw_text)
+        try:
+            parsed = json.loads(cleaned, strict=False)
+        except json.JSONDecodeError:
+            match = re.search(r"\[[\s\S]*\]", cleaned)
+            if not match:
+                raise ValueError("AI did not return valid MCQ JSON. Please try again.")
+            parsed = json.loads(match.group(0), strict=False)
+
+        if isinstance(parsed, dict) and isinstance(parsed.get("questions"), list):
+            parsed = parsed["questions"]
+        if not isinstance(parsed, list) or not parsed:
+            raise ValueError("Generated quiz had no questions. Please try again.")
+
+        validated = []
+        for item in parsed[:safe_count]:
+            if not isinstance(item, dict):
+                continue
+            q_text = str(item.get("question") or "").strip()
+            raw_opts = item.get("options")
+            if not q_text or not isinstance(raw_opts, list) or len(raw_opts) != 4:
+                continue
+            opts = [str(o or "").strip() for o in raw_opts]
+            if any(not o for o in opts) or len({o.lower() for o in opts}) < 4:
+                continue
+            try:
+                c_idx = int(item.get("correct_index"))
+            except Exception:
+                continue
+            if c_idx < 0 or c_idx > 3:
+                continue
+
+            validated.append({
+                "id": len(validated) + 1,
+                "question": q_text,
+                "options": opts,
+                "correct_index": c_idx,
+                "explanation": str(item.get("explanation") or "").strip() or "Derived directly from the study notes.",
+                "source_excerpt": str(item.get("source_excerpt") or "").strip(),
+                "topic": str(item.get("topic") or "").strip(),
+            })
+
+        if not validated:
+            raise ValueError("Could not validate any complete 4-option MCQs from the AI response. Please try again.")
+
+        return {"questions": validated, "truncated_input": truncated}
+    except Exception as e:
+        traceback.print_exc()
+        raise e
+
+
+# ================= PHASE 7B: SAMPLE PAPER GENERATOR & OCR HELPER =================
+def extract_text_from_image_bytes(image_bytes: bytes, mime_type: str = "image/png") -> str:
+    """Transcribe text cleanly from an image buffer using the existing Gemini client."""
+    try:
+        if client is None:
+            raise RuntimeError("Gemini client is not ready. Please check GEMINI_API_KEY in your .env file.")
+        if not image_bytes:
+            return ""
+
+        prompt = (
+            "Transcribe all readable text, questions, marks, headings, and formulas from this image "
+            "accurately in clean plain text. Preserve question numbers, sub-parts, and marks if visible. "
+            "Do not summarize or omit text."
+        )
+        part = types.Part.from_bytes(data=image_bytes, mime_type=mime_type or "image/png")
+
+        last_error = None
+        for model_name in REVISION_MODELS:
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=[part, prompt],
+                    config=types.GenerateContentConfig(
+                        temperature=0.1,
+                        max_output_tokens=4096,
+                        http_options=types.HttpOptions(
+                            timeout=GEMINI_REVISION_TIMEOUT_MS,
+                            retry_options=types.HttpRetryOptions(attempts=1),
+                        ),
+                    ),
+                )
+                return (response.text or "").strip()
+            except Exception as e:
+                last_error = e
+                print(f"[PRACTICE_OCR] {model_name} failed: {e}", flush=True)
+                continue
+
+        if last_error:
+            raise last_error
+        return ""
+    except Exception as e:
+        traceback.print_exc()
+        raise e
+
+
+def generate_sample_paper(
+    source_mode: str,
+    title: str = "",
+    subject: str = "",
+    total_marks: int = 50,
+    duration_minutes: int = 90,
+    exam_pattern: str = "auto_pyq",
+    include_answer_key: bool = True,
+    pyq_text: str = "",
+    notes_text: str = "",
+) -> dict:
+    """Generate a structured exam sample paper (and optional model answer key) as validated JSON."""
+    try:
+        clean_mode = (source_mode or "saved_notes").strip().lower()
+        if clean_mode not in {"pyq", "pyq_and_notes", "upload_notes", "saved_notes"}:
+            clean_mode = "saved_notes"
+
+        safe_marks = max(10, min(int(total_marks or 50), 200))
+        safe_duration = max(15, min(int(duration_minutes or 90), 240))
+        clean_pattern = (exam_pattern or "auto_pyq").strip().lower()
+        if clean_pattern not in {"auto_pyq", "university_standard", "mixed_objective_subjective"}:
+            clean_pattern = "university_standard"
+
+        pyq_clean, pyq_trunc = _extract_clean_note_text(pyq_text or "", max_chars=24000) if pyq_text else ("", False)
+        notes_clean, notes_trunc = _extract_clean_note_text(notes_text or "", max_chars=28000) if notes_text else ("", False)
+        truncated_input = bool(pyq_trunc or notes_trunc)
+
+        if clean_mode in {"pyq", "pyq_and_notes"} and len(pyq_clean) < 40:
+            raise ValueError("Uploaded PYQ text is too short or unreadable to analyze the exam pattern.")
+        if clean_mode in {"upload_notes", "saved_notes"} and len(notes_clean) < 60:
+            raise ValueError("Selected notes content is too short to generate a sample paper.")
+        if clean_mode == "pyq_and_notes" and len(notes_clean) < 60:
+            raise ValueError("Please provide readable notes alongside the PYQ for syllabus grounding.")
+
+        pattern_desc = {
+            "auto_pyq": (
+                "Analyze the uploaded Previous Year Question Paper (PYQ) to detect its exact section layout, "
+                "question types (MCQ, short answer, long answer, numerical/case-based), marks per question, "
+                "internal OR choices, and difficulty. Follow that structure closely while scaling/adjusting marks "
+                f"so the mandatory questions sum to {safe_marks} marks."
+            ),
+            "university_standard": (
+                "Use a University Standard structure: Section A (2-mark short answer questions), "
+                "Section B (5-mark medium analytical questions, optionally with internal OR choices), and "
+                f"Section C (10-mark long/comprehensive questions with internal OR choices), summing to {safe_marks} marks."
+            ),
+            "mixed_objective_subjective": (
+                "Use a Mixed Objective + Subjective structure: Section A (1-mark MCQs with 4 options each), "
+                "Section B (3-mark or 5-mark short/medium questions), and Section C (8-mark or 10-mark long questions "
+                f"with internal OR choices), summing to {safe_marks} marks."
+            ),
+        }[clean_pattern]
+
+        if clean_mode == "pyq":
+            mode_instructions = (
+                "MODE: PYQ Pattern -> Brand-New Sample Paper.\n"
+                "Analyze the PYQ below for structure, section style, marks distribution, difficulty, and topic coverage, "
+                "then create a BRAND-NEW original sample paper on the same subject/topics. "
+                "Do NOT copy PYQ questions verbatim — write fresh equivalent questions."
+            )
+            source_block = f"PREVIOUS YEAR QUESTION PAPER (PYQ):\n{pyq_clean}"
+        elif clean_mode == "pyq_and_notes":
+            mode_instructions = (
+                "MODE: PYQ Pattern + Notes Grounding.\n"
+                "Use the PYQ strictly for exam structure, marks pattern, internal OR choices, and difficulty level. "
+                "Ground ALL fresh questions strictly in the provided STUDY NOTES."
+            )
+            source_block = f"PREVIOUS YEAR QUESTION PAPER (PYQ - PATTERN REFERENCE):\n{pyq_clean}\n\nSTUDY NOTES (CONTENT SOURCE):\n{notes_clean}"
+        else:
+            mode_instructions = (
+                "MODE: Notes -> Exam-Pattern Sample Paper.\n"
+                "Generate a fresh, well-balanced exam sample paper grounded strictly in the provided STUDY NOTES."
+            )
+            source_block = f"STUDY NOTES:\n{notes_clean}"
+
+        prompt = (
+            f"Paper Title: {title or 'Sample Question Paper'}\n"
+            f"Subject: {subject or 'General'}\n"
+            f"Target Total Marks: {safe_marks}\n"
+            f"Time Allowed: {safe_duration} minutes\n"
+            f"{mode_instructions}\n"
+            f"PATTERN INSTRUCTIONS: {pattern_desc}\n"
+            "STRICT OUTPUT RULES:\n"
+            "- Generate ONLY the structured Question Paper JSON (do NOT include an answer_key in this step).\n"
+            "- Return STRICTLY raw valid JSON (no markdown code fences, no extra prose).\n"
+            "- Use clean, professional English.\n"
+            "- Every question must have a unique `q_no` string (e.g., 'Q1', 'Q2', ...), clear `text`, `type` ('mcq'|'short'|'long'), "
+            "integer `marks`, and optional `topic`. Include `options` (4 strings) ONLY when `type` is 'mcq'.\n"
+            "- If a question has an internal choice, include `or_choice`: {\"text\": \"...\", \"options\": [...] (if mcq)}. "
+            "An `or_choice` is an alternative for the same marks, so do NOT double-count its marks in the total.\n"
+            f"- The sum of `marks` of all mandatory questions across all sections MUST equal {safe_marks}.\n"
+            "JSON SCHEMA:\n"
+            "{\n"
+            '  "header": {\n'
+            '    "title": "...",\n'
+            '    "subject": "...",\n'
+            f'    "time_allowed": "{safe_duration} Minutes",\n'
+            f'    "max_marks": {safe_marks},\n'
+            '    "instructions": ["All questions are compulsory unless an internal choice is specified.", "..."]\n'
+            "  },\n"
+            '  "pattern_summary": "1-2 sentence summary of the exam pattern.",\n'
+            '  "sections": [\n'
+            "    {\n"
+            '      "name": "Section A",\n'
+            '      "title": "Short Answer Questions",\n'
+            '      "instructions": "Attempt all questions.",\n'
+            '      "questions": [\n'
+            "        {\n"
+            '          "q_no": "Q1",\n'
+            '          "text": "...",\n'
+            '          "type": "short",\n'
+            '          "marks": 2,\n'
+            '          "topic": "Topic",\n'
+            '          "or_choice": null\n'
+            "        }\n"
+            "      ]\n"
+            "    }\n"
+            "  ]\n"
+            "}\n\n"
+            f"{source_block}"
+        )
+
+        raw_text = _call_revision_gemini(
+            prompt=prompt,
+            task_label="PHASE7B_SAMPLE_PAPER",
+            max_output_tokens=8192,
+            expect_json=True,
+        )
+        cleaned = _strip_code_fences(raw_text)
+        try:
+            parsed = json.loads(cleaned, strict=False)
+        except json.JSONDecodeError:
+            match = re.search(r"\{[\s\S]*\}", cleaned)
+            if not match:
+                raise ValueError("AI did not return valid Sample Paper JSON. Please try again.")
+            parsed = json.loads(match.group(0), strict=False)
+
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("sections"), list) or not parsed["sections"]:
+            raise ValueError("Generated sample paper had no sections. Please try again.")
+
+        header = parsed.get("header") if isinstance(parsed.get("header"), dict) else {}
+        sections = []
+        computed_marks = 0
+        q_counter = 1
+
+        for s_idx, sec in enumerate(parsed["sections"]):
+            if not isinstance(sec, dict):
+                continue
+            raw_qs = sec.get("questions") if isinstance(sec.get("questions"), list) else []
+            clean_qs = []
+            for q in raw_qs:
+                if not isinstance(q, dict):
+                    continue
+                q_text = str(q.get("text") or "").strip()
+                if not q_text:
+                    continue
+                q_no = str(q.get("q_no") or f"Q{q_counter}").strip()
+                q_counter += 1
+                q_type = str(q.get("type") or "short").strip().lower()
+                if q_type not in {"mcq", "short", "long"}:
+                    q_type = "short"
+                try:
+                    q_marks = max(1, int(q.get("marks") or 1))
+                except Exception:
+                    q_marks = 1
+                computed_marks += q_marks
+
+                opts = []
+                if q_type == "mcq" and isinstance(q.get("options"), list):
+                    opts = [str(o or "").strip() for o in q["options"][:4] if str(o or "").strip()]
+
+                or_obj = None
+                if isinstance(q.get("or_choice"), dict) and str(q["or_choice"].get("text") or "").strip():
+                    or_opts = []
+                    if isinstance(q["or_choice"].get("options"), list):
+                        or_opts = [str(o or "").strip() for o in q["or_choice"]["options"][:4] if str(o or "").strip()]
+                    or_obj = {
+                        "text": str(q["or_choice"]["text"]).strip(),
+                        "options": or_opts,
+                    }
+
+                clean_qs.append({
+                    "q_no": q_no,
+                    "text": q_text,
+                    "type": q_type,
+                    "options": opts,
+                    "marks": q_marks,
+                    "topic": str(q.get("topic") or "").strip(),
+                    "or_choice": or_obj,
+                })
+
+            if clean_qs:
+                sections.append({
+                    "name": str(sec.get("name") or f"Section {chr(65 + s_idx)}").strip(),
+                    "title": str(sec.get("title") or "").strip(),
+                    "instructions": str(sec.get("instructions") or "").strip(),
+                    "questions": clean_qs,
+                })
+
+        if not sections:
+            raise ValueError("Generated sample paper had no valid questions. Please try again.")
+
+        final_marks = computed_marks if computed_marks > 0 else safe_marks
+        final_header = {
+            "title": str(title or header.get("title") or "Sample Question Paper").strip(),
+            "subject": str(subject or header.get("subject") or "General").strip(),
+            "time_allowed": str(header.get("time_allowed") or f"{safe_duration} Minutes").strip(),
+            "max_marks": final_marks,
+            "instructions": [
+                str(inst).strip()
+                for inst in (header.get("instructions") or [])
+                if str(inst).strip()
+            ] or ["All questions are compulsory unless an internal choice is specified."],
+        }
+
+        paper_obj = {
+            "header": final_header,
+            "sections": sections,
+        }
+
+        clean_ak = []
+        if include_answer_key:
+            combined_ref = "\n\n".join([p for p in [notes_clean, pyq_clean] if p]).strip()
+            clean_ak = generate_detailed_answer_key(paper_obj, source_text=combined_ref)
+
+        return {
+            "paper": paper_obj,
+            "pattern_summary": str(parsed.get("pattern_summary") or "").strip(),
+            "answer_key": clean_ak,
+            "total_marks": final_marks,
+            "truncated_input": truncated_input,
+        }
+    except ValueError:
+        raise
+    except Exception as e:
+        traceback.print_exc()
+        raise e
+
+
+def _generate_answer_key_batch(
+    header: dict,
+    batch_items: list[dict],
+    source_context: str = "",
+) -> list[dict]:
+    """Generate mark-weighted model answers for a batch of questions (with OR choices)."""
+    if not batch_items:
+        return []
+
+    q_payload = json.dumps(batch_items, ensure_ascii=False, indent=2)
+    context_block = f"\nREFERENCE STUDY MATERIAL:\n{source_context[:18000]}" if source_context else ""
+
+    prompt = (
+        f"Exam Paper: {header.get('title', 'Sample Question Paper')} ({header.get('subject', 'General')})\n"
+        "You are an expert university examiner writing the official Model Answer Key & Marking Scheme.\n"
+        "STRICT MARK-WEIGHTED DEPTH RULES (FOLLOW FOR EVERY QUESTION):\n"
+        "- 1 mark or MCQ: Very short answer — ~2 lines (exact answer/option letter + 1 crisp line explaining why).\n"
+        "- 2–3 marks: Short answer — 3–5 complete lines (exact definition/core concept, key points, and 1 concise example, formula, or syntax snippet).\n"
+        "- 4–6 marks: Well-structured medium answer — ~120–220 words (brief opening definition, 4–6 explained bullet/numbered points, a concrete example/formula/code snippet where relevant, and a 1-line wrap-up).\n"
+        "- 7–10+ marks: Full university-exam long answer calibrated to the exact marks (e.g., 10 marks = ~300–450+ words) with clear sub-headings:\n"
+        "  1. Introduction / Definition\n"
+        "  2. Core Concept / Working / Architecture (detailed step-by-step points)\n"
+        "  3. Concrete Example / Solved Numerical / Code Snippet (where relevant)\n"
+        "  4. Advantages & Limitations (or Comparison)\n"
+        "  5. Brief Conclusion\n"
+        "- OR internal choice: Whenever `or_choice` is present (not null), `or_answer` MUST be written at the EXACT same full mark-weighted depth and include its own `marking_points`!\n"
+        "- Ground answers in the reference study material when provided, and use accurate textbook knowledge where needed.\n"
+        "- `marking_points`: list of mark allocations summing cleanly to `marks` (e.g., [\"Definition (2M)\", \"Working & Example (5M)\", \"Advantages/Limitations (2M)\", \"Conclusion (1M)\"]).\n"
+        "- Return STRICTLY a raw JSON array (no markdown code fences, no extra prose):\n"
+        "[\n"
+        "  {\n"
+        '    "section": "Section A",\n'
+        '    "section_index": 0,\n'
+        '    "q_no": "Q1",\n'
+        '    "marks": 2,\n'
+        '    "answer": "Detailed mark-weighted model answer (use \\n for line breaks, **Heading** for subheadings, - for bullets)...",\n'
+        '    "marking_points": ["Definition (1M)", "Example (1M)"],\n'
+        '    "or_answer": null\n'
+        "  }\n"
+        "]\n"
+        "When `or_choice` is not null, set `or_answer` to:\n"
+        '{"answer": "Full mark-weighted OR answer...", "marking_points": ["..."]}\n\n'
+        f"QUESTIONS TO ANSWER:\n{q_payload}\n"
+        f"{context_block}"
+    )
+
+    raw_text = _call_revision_gemini(
+        prompt=prompt,
+        task_label="PHASE7B_ANSWER_KEY",
+        max_output_tokens=8192,
+        expect_json=True,
+    )
+    cleaned = _strip_code_fences(raw_text)
+    try:
+        parsed = json.loads(cleaned, strict=False)
+    except json.JSONDecodeError:
+        match = re.search(r"\[[\s\S]*\]", cleaned)
+        if not match:
+            raise ValueError("AI did not return valid Answer Key JSON. Please try again.")
+        parsed = json.loads(match.group(0), strict=False)
+
+    if isinstance(parsed, dict) and isinstance(parsed.get("answer_key"), list):
+        parsed = parsed["answer_key"]
+    if not isinstance(parsed, list):
+        return []
+
+    out = []
+    for idx, ak in enumerate(parsed):
+        if not isinstance(ak, dict):
+            continue
+        fallback_item = batch_items[idx] if idx < len(batch_items) else {}
+        q_no = str(ak.get("q_no") or fallback_item.get("q_no") or "").strip()
+        sec_name = str(ak.get("section") or fallback_item.get("section") or "").strip()
+        sec_idx = ak.get("section_index", fallback_item.get("section_index", 0))
+        try:
+            q_marks = int(ak.get("marks") or fallback_item.get("marks") or 1)
+        except Exception:
+            q_marks = int(fallback_item.get("marks") or 1)
+        ans = str(ak.get("answer") or "").strip()
+        pts = [str(p).strip() for p in (ak.get("marking_points") or []) if str(p).strip()]
+
+        or_ans = None
+        raw_or = ak.get("or_answer")
+        if isinstance(raw_or, dict) and str(raw_or.get("answer") or "").strip():
+            or_pts = [str(p).strip() for p in (raw_or.get("marking_points") or []) if str(p).strip()]
+            or_ans = {
+                "answer": str(raw_or["answer"]).strip(),
+                "marking_points": or_pts,
+            }
+
+        if q_no and (ans or pts):
+            out.append({
+                "section": sec_name,
+                "section_index": int(sec_idx) if sec_idx is not None else 0,
+                "q_no": q_no,
+                "marks": q_marks,
+                "answer": ans,
+                "marking_points": pts,
+                "or_answer": or_ans,
+            })
+    return out
+
+
+def generate_detailed_answer_key(paper_json: dict, source_text: str = "") -> list[dict]:
+    """Generate mark-weighted model answers for an entire sample paper, chunked by section when needed."""
+    try:
+        if not isinstance(paper_json, dict):
+            raise ValueError("Invalid sample paper structure.")
+        header = paper_json.get("header") if isinstance(paper_json.get("header"), dict) else {}
+        sections = paper_json.get("sections") if isinstance(paper_json.get("sections"), list) else []
+        if not sections:
+            raise ValueError("Sample paper has no sections.")
+
+        clean_source = ""
+        if source_text:
+            clean_source, _ = _extract_clean_note_text(source_text, max_chars=24000)
+
+        all_items = []
+        section_batches = []
+        for s_idx, sec in enumerate(sections):
+            if not isinstance(sec, dict):
+                continue
+            sec_name = str(sec.get("name") or f"Section {chr(65 + s_idx)}").strip()
+            sec_items = []
+            for q in (sec.get("questions") or []):
+                if not isinstance(q, dict):
+                    continue
+                item = {
+                    "section": sec_name,
+                    "section_index": s_idx,
+                    "q_no": str(q.get("q_no") or "").strip(),
+                    "type": str(q.get("type") or "short").strip(),
+                    "marks": int(q.get("marks") or 1),
+                    "text": str(q.get("text") or "").strip(),
+                    "options": q.get("options") or [],
+                    "or_choice": q.get("or_choice"),
+                }
+                all_items.append(item)
+                sec_items.append(item)
+
+            # Split large sections into batches of up to 5 questions so long answers never truncate
+            for start in range(0, len(sec_items), 5):
+                section_batches.append(sec_items[start : start + 5])
+
+        total_marks = sum(it["marks"] for it in all_items)
+        if len(all_items) <= 6 and total_marks <= 35:
+            return _generate_answer_key_batch(header, all_items, clean_source)
+
+        merged_answers = []
+        for batch in section_batches:
+            batch_ans = _generate_answer_key_batch(header, batch, clean_source)
+            merged_answers.extend(batch_ans)
+        return merged_answers
+    except ValueError:
+        raise
+    except Exception as e:
+        traceback.print_exc()
+        raise e

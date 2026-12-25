@@ -21,6 +21,9 @@ from backend.ai_service import (
     generate_cheatsheet_from_note,
     generate_recall_qa_from_note,
     generate_summary_mindmap_from_note,
+    generate_mcq_quiz_from_text,
+    generate_sample_paper,
+    generate_detailed_answer_key,
 )
 from backend.database import (
     init_db,
@@ -44,6 +47,21 @@ from backend.database import (
     replace_recall_questions,
     update_recall_question_status,
     upsert_summary_mindmap,
+    get_scope_notes_for_quiz,
+    sanitize_quiz_for_play,
+    create_quiz,
+    get_quiz_by_id,
+    list_quizzes,
+    submit_quiz_attempt,
+    list_quiz_attempts,
+    get_quiz_attempt_detail,
+    delete_quiz,
+    get_notes_by_ids,
+    create_sample_paper,
+    list_sample_papers,
+    get_sample_paper_by_id,
+    delete_sample_paper,
+    update_sample_paper_answer_key,
 )
 from backend.youtube_service import (
     extract_video_id,
@@ -69,6 +87,7 @@ from backend.media_service import (
     process_uploaded_media_with_gemini,
     resolve_mime_and_category,
     split_text_into_chunks,
+    extract_text_from_practice_upload,
 )
 
 
@@ -197,6 +216,24 @@ class RecallStatusRequest(BaseModel):
 
 class SummaryMindmapGenerateRequest(BaseModel):
     regenerate: bool = False
+
+
+class QuizGenerateRequest(BaseModel):
+    title: Optional[str] = None
+    scope_type: str = "note"
+    note_ids: Optional[list[int]] = None
+    note_id: Optional[int] = None
+    folder_id: Optional[int] = None
+    subject: Optional[str] = None
+    num_questions: int = 10
+    difficulty: str = "mixed"
+    time_limit_minutes: int = 10
+
+
+class QuizSubmitRequest(BaseModel):
+    answers: dict[str, Any] = {}
+    time_taken_seconds: int = 0
+    timed_out: bool = False
 
 app.add_middleware(
     CORSMiddleware,
@@ -2523,6 +2560,403 @@ async def generate_summary_mindmap_endpoint(note_id: int, payload: SummaryMindma
         traceback.print_exc()
         return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
 
+
+
+# ================= PHASE 7A: TIMED MCQ QUIZZES =================
+@app.post("/quizzes/generate")
+async def generate_quiz_endpoint(payload: QuizGenerateRequest):
+    """Generate a timed MCQ quiz from selected notes, a note, folder (recursive), or subject."""
+    try:
+        clean_scope = (payload.scope_type or "").strip().lower()
+        if payload.note_ids and clean_scope in {"", "note", "selected"}:
+            clean_scope = "selected"
+        if clean_scope not in {"selected", "note", "folder", "subject"}:
+            return JSONResponse(status_code=400, content={"status": "error", "message": "Invalid scope_type. Use 'selected', 'note', 'folder', or 'subject'."})
+
+        safe_num = max(5, min(int(payload.num_questions or 10), 25))
+        safe_diff = (payload.difficulty or "mixed").strip().lower()
+        if safe_diff not in {"easy", "medium", "hard", "mixed"}:
+            safe_diff = "mixed"
+        safe_mins = max(0, min(int(payload.time_limit_minutes or 0), 90))
+        time_limit_seconds = safe_mins * 60
+
+        default_title, scope_notes = get_scope_notes_for_quiz(
+            clean_scope,
+            note_id=payload.note_id,
+            folder_id=payload.folder_id,
+            subject=payload.subject,
+            note_ids=payload.note_ids,
+        )
+        quiz_title = (payload.title or "").strip() or default_title
+        if not scope_notes:
+            return JSONResponse(status_code=400, content={"status": "error", "message": "No notes found for the selected quiz scope."})
+
+        # Combine note HTMLs cleanly (preserving titles as section headers)
+        combined_parts = []
+        for n in scope_notes:
+            n_html = _get_note_source_html(n)
+            if n_html:
+                n_title = str(n.get("title") or "Untitled Note")
+                combined_parts.append(f"<h1>{n_title}</h1>\n{n_html}")
+
+        combined_source = "\n\n<hr/>\n\n".join(combined_parts).strip()
+        if not combined_source:
+            return JSONResponse(status_code=400, content={"status": "error", "message": "The selected note(s) have no text content to generate a quiz from."})
+
+        gen_result = await asyncio.wait_for(
+            asyncio.to_thread(generate_mcq_quiz_from_text, combined_source, quiz_title, safe_num, safe_diff),
+            timeout=REVISION_AI_TIMEOUT_SECONDS,
+        )
+        questions = gen_result.get("questions", [])
+        used_note_ids = [int(n["id"]) for n in scope_notes if n.get("id") is not None]
+        created = create_quiz(
+            title=quiz_title,
+            scope_type=clean_scope,
+            note_id=payload.note_id if clean_scope == "note" else (used_note_ids[0] if len(used_note_ids) == 1 else None),
+            folder_id=payload.folder_id if clean_scope == "folder" else None,
+            subject=(payload.subject.strip() if (clean_scope == "subject" and payload.subject) else None),
+            difficulty=safe_diff,
+            num_questions=len(questions),
+            time_limit_seconds=time_limit_seconds,
+            questions_list=questions,
+            note_ids=used_note_ids,
+        )
+        return {
+            "status": "success",
+            "truncated_input": bool(gen_result.get("truncated_input", False)),
+            "quiz": sanitize_quiz_for_play(created),
+        }
+    except asyncio.TimeoutError:
+        return JSONResponse(status_code=504, content={"status": "error", "message": "Quiz generation timed out after 110s. Please try again."})
+    except ValueError as ve:
+        return JSONResponse(status_code=400, content={"status": "error", "message": str(ve)})
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(status_code=502, content={"status": "error", "message": f"Quiz generation failed: {str(e)}"})
+
+
+@app.get("/quizzes")
+def list_quizzes_endpoint(
+    note_id: Optional[int] = None,
+    folder_id: Optional[int] = None,
+    subject: Optional[str] = None,
+):
+    """List saved quizzes (newest first) with attempt counts and scores."""
+    try:
+        quizzes = list_quizzes(note_id=note_id, folder_id=folder_id, subject=subject)
+        return {"status": "success", "quizzes": quizzes}
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"status": "error", "message": str(e), "quizzes": []})
+
+
+@app.get("/quizzes/{quiz_id}")
+def get_quiz_endpoint(quiz_id: int):
+    """Return quiz metadata and sanitized questions for active play."""
+    try:
+        quiz = get_quiz_by_id(quiz_id)
+        if not quiz:
+            return JSONResponse(status_code=404, content={"status": "error", "message": f"Quiz {quiz_id} not found."})
+        return {"status": "success", "quiz": sanitize_quiz_for_play(quiz)}
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+
+
+@app.post("/quizzes/{quiz_id}/submit")
+def submit_quiz_endpoint(quiz_id: int, payload: QuizSubmitRequest):
+    """Grade quiz answers server-side, save attempt, and return full review breakdown."""
+    try:
+        result = submit_quiz_attempt(
+            quiz_id,
+            answers=payload.answers,
+            time_taken_seconds=payload.time_taken_seconds,
+            timed_out=payload.timed_out,
+        )
+        if not result:
+            return JSONResponse(status_code=404, content={"status": "error", "message": f"Quiz {quiz_id} not found."})
+        return {"status": "success", **result}
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+
+
+@app.get("/quizzes/{quiz_id}/attempts")
+def list_quiz_attempts_endpoint(quiz_id: int):
+    """Return saved attempt summaries for a quiz."""
+    try:
+        quiz = get_quiz_by_id(quiz_id)
+        if not quiz:
+            return JSONResponse(status_code=404, content={"status": "error", "message": f"Quiz {quiz_id} not found."})
+        attempts = list_quiz_attempts(quiz_id)
+        return {"status": "success", "quiz_id": quiz_id, "attempts": attempts}
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"status": "error", "message": str(e), "attempts": []})
+
+
+@app.get("/quizzes/{quiz_id}/attempts/{attempt_id}")
+def get_quiz_attempt_detail_endpoint(quiz_id: int, attempt_id: int):
+    """Return full review breakdown for a specific past quiz attempt."""
+    try:
+        detail = get_quiz_attempt_detail(quiz_id, attempt_id)
+        if not detail:
+            return JSONResponse(status_code=404, content={"status": "error", "message": f"Quiz attempt {attempt_id} not found."})
+        return {"status": "success", **detail}
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+
+
+@app.delete("/quizzes/{quiz_id}")
+def delete_quiz_endpoint(quiz_id: int):
+    """Delete a quiz and its attempts."""
+    try:
+        deleted = delete_quiz(quiz_id)
+        if not deleted:
+            return JSONResponse(status_code=404, content={"status": "error", "message": f"Quiz {quiz_id} not found."})
+        return {"status": "success", "deleted_id": quiz_id}
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+
+
+# ================= PHASE 7B: SAMPLE PAPERS =================
+PRACTICE_ALLOWED_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".txt", ".md", ".docx"}
+PRACTICE_MAX_FILE_BYTES = 20 * 1024 * 1024  # 20 MB per file
+
+
+async def _extract_text_from_practice_files(upload_files: list[UploadFile]) -> tuple[str, list[str]]:
+    """Safely extract text from uploaded PYQ or notes files using temp files cleaned up in finally."""
+    extracted_parts = []
+    filenames = []
+    for uf in (upload_files or []):
+        if not uf or not uf.filename:
+            continue
+        orig_name = Path(uf.filename).name
+        ext = Path(orig_name).suffix.lower()
+        if ext not in PRACTICE_ALLOWED_EXTENSIONS:
+            raise ValueError(
+                f"Unsupported file format '{ext}' for '{orig_name}'. Allowed: PDF, PNG, JPG, WEBP, TXT, MD, DOCX."
+            )
+        mime_type, _, _ = resolve_mime_and_category(orig_name, uf.content_type or "")
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as tmp:
+                tmp_path = tmp.name
+                total_bytes = 0
+                while True:
+                    chunk = await uf.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    total_bytes += len(chunk)
+                    if total_bytes > PRACTICE_MAX_FILE_BYTES:
+                        raise ValueError(f"File '{orig_name}' exceeds the 20 MB size limit.")
+                    tmp.write(chunk)
+
+            txt = await asyncio.to_thread(extract_text_from_practice_upload, tmp_path, ext, mime_type)
+            if txt and txt.strip():
+                extracted_parts.append(f"=== File: {orig_name} ===\n{txt.strip()}")
+                filenames.append(orig_name)
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except Exception:
+                    pass
+    return "\n\n".join(extracted_parts).strip(), filenames
+
+
+@app.post("/sample-papers/generate")
+async def generate_sample_paper_endpoint(
+    source_mode: str = Form("saved_notes"),
+    title: str = Form(""),
+    subject: str = Form(""),
+    total_marks: int = Form(50),
+    duration_minutes: int = Form(90),
+    exam_pattern: str = Form("auto_pyq"),
+    include_answer_key: bool = Form(True),
+    note_ids_json: str = Form("[]"),
+    pyq_files: Optional[list[UploadFile]] = File(default=None),
+    notes_files: Optional[list[UploadFile]] = File(default=None),
+):
+    """Generate a formal sample question paper (and optional model answer key) from PYQ, uploaded notes, or saved notes."""
+    try:
+        clean_mode = (source_mode or "saved_notes").strip().lower()
+        if clean_mode not in {"pyq", "upload_notes", "pyq_and_notes", "saved_notes"}:
+            return JSONResponse(status_code=400, content={"status": "error", "message": "Invalid source_mode."})
+
+        safe_marks = max(10, min(int(total_marks or 50), 200))
+        safe_duration = max(15, min(int(duration_minutes or 90), 240))
+
+        try:
+            raw_ids = json.loads(note_ids_json or "[]")
+            note_ids = [int(x) for x in raw_ids if str(x).strip().isdigit()] if isinstance(raw_ids, list) else []
+        except Exception:
+            note_ids = []
+
+        valid_pyq_files = [f for f in (pyq_files or []) if f and f.filename]
+        valid_notes_files = [f for f in (notes_files or []) if f and f.filename]
+
+        if clean_mode == "pyq" and not valid_pyq_files:
+            return JSONResponse(status_code=400, content={"status": "error", "message": "Please upload at least one PYQ file."})
+        if clean_mode == "upload_notes" and not valid_notes_files:
+            return JSONResponse(status_code=400, content={"status": "error", "message": "Please upload at least one notes file."})
+        if clean_mode == "saved_notes" and not note_ids:
+            return JSONResponse(status_code=400, content={"status": "error", "message": "Please select at least one saved note."})
+        if clean_mode == "pyq_and_notes":
+            if not valid_pyq_files:
+                return JSONResponse(status_code=400, content={"status": "error", "message": "Please upload at least one PYQ file."})
+            if not valid_notes_files and not note_ids:
+                return JSONResponse(status_code=400, content={"status": "error", "message": "Please upload notes files or select saved notes for syllabus grounding."})
+
+        pyq_text = ""
+        pyq_names = []
+        if valid_pyq_files:
+            pyq_text, pyq_names = await _extract_text_from_practice_files(valid_pyq_files)
+
+        uploaded_notes_text = ""
+        notes_names = []
+        if valid_notes_files:
+            uploaded_notes_text, notes_names = await _extract_text_from_practice_files(valid_notes_files)
+
+        saved_notes_text = ""
+        if note_ids:
+            saved_rows = get_notes_by_ids(note_ids)
+            saved_parts = []
+            for n in saved_rows:
+                n_html = _get_note_source_html(n)
+                if n_html:
+                    saved_parts.append(f"<h1>{n.get('title') or 'Note'}</h1>\n{n_html}")
+            saved_notes_text = "\n\n".join(saved_parts).strip()
+
+        combined_notes_text = "\n\n".join([p for p in [uploaded_notes_text, saved_notes_text] if p]).strip()
+        all_filenames = pyq_names + notes_names
+
+        gen_result = await asyncio.wait_for(
+            asyncio.to_thread(
+                generate_sample_paper,
+                clean_mode,
+                title,
+                subject,
+                safe_marks,
+                safe_duration,
+                exam_pattern,
+                bool(include_answer_key),
+                pyq_text,
+                combined_notes_text,
+            ),
+            timeout=130,
+        )
+
+        final_title = (title or "").strip() or gen_result["paper"]["header"].get("title") or "Sample Question Paper"
+        final_subject = (subject or "").strip() or gen_result["paper"]["header"].get("subject") or ""
+        saved_paper = create_sample_paper(
+            title=final_title,
+            subject=final_subject,
+            source_mode=clean_mode,
+            source_filenames=all_filenames,
+            note_ids=note_ids,
+            pattern_summary=gen_result.get("pattern_summary", ""),
+            total_marks=int(gen_result.get("total_marks") or safe_marks),
+            duration_minutes=safe_duration,
+            include_answer_key=bool(include_answer_key),
+            paper=gen_result["paper"],
+            answer_key=gen_result.get("answer_key", []),
+        )
+        return {
+            "status": "success",
+            "truncated_input": bool(gen_result.get("truncated_input", False)),
+            "sample_paper": saved_paper,
+        }
+    except asyncio.TimeoutError:
+        return JSONResponse(status_code=504, content={"status": "error", "message": "Sample paper generation timed out. Please try again with fewer pages or a shorter selection."})
+    except ValueError as ve:
+        return JSONResponse(status_code=400, content={"status": "error", "message": str(ve)})
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(status_code=502, content={"status": "error", "message": f"Sample paper generation failed: {str(e)}"})
+
+
+@app.get("/sample-papers")
+def list_sample_papers_endpoint():
+    """List saved sample papers newest first."""
+    try:
+        papers = list_sample_papers()
+        return {"status": "success", "sample_papers": papers}
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"status": "error", "message": str(e), "sample_papers": []})
+
+
+@app.get("/sample-papers/{paper_id}")
+def get_sample_paper_endpoint(paper_id: int):
+    """Return full sample paper and model answer key."""
+    try:
+        paper = get_sample_paper_by_id(paper_id)
+        if not paper:
+            return JSONResponse(status_code=404, content={"status": "error", "message": f"Sample paper {paper_id} not found."})
+        return {"status": "success", "sample_paper": paper}
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+
+
+@app.post("/sample-papers/{paper_id}/expand-answer-key")
+async def expand_sample_paper_answer_key_endpoint(paper_id: int):
+    """Regenerate detailed mark-weighted model answers for an existing saved sample paper."""
+    try:
+        existing = get_sample_paper_by_id(paper_id)
+        if not existing:
+            return JSONResponse(status_code=404, content={"status": "error", "message": f"Sample paper {paper_id} not found."})
+
+        paper_obj = existing.get("paper") or {}
+        if not isinstance(paper_obj, dict) or not paper_obj.get("sections"):
+            return JSONResponse(status_code=400, content={"status": "error", "message": "Sample paper has no sections to generate answers for."})
+
+        note_ids = existing.get("note_ids") or []
+        source_text = ""
+        if note_ids:
+            saved_rows = get_notes_by_ids(note_ids)
+            parts = []
+            for n in saved_rows:
+                n_html = _get_note_source_html(n)
+                if n_html:
+                    parts.append(f"<h1>{n.get('title') or 'Note'}</h1>\n{n_html}")
+            source_text = "\n\n".join(parts).strip()
+
+        new_ak = await asyncio.wait_for(
+            asyncio.to_thread(generate_detailed_answer_key, paper_obj, source_text),
+            timeout=150,
+        )
+        updated = update_sample_paper_answer_key(paper_id, new_ak)
+        if not updated:
+            return JSONResponse(status_code=404, content={"status": "error", "message": f"Sample paper {paper_id} not found."})
+
+        return {
+            "status": "success",
+            "answer_key": updated.get("answer_key", []),
+        }
+    except asyncio.TimeoutError:
+        return JSONResponse(status_code=504, content={"status": "error", "message": "Answer key expansion timed out. Please try again."})
+    except ValueError as ve:
+        return JSONResponse(status_code=400, content={"status": "error", "message": str(ve)})
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(status_code=502, content={"status": "error", "message": f"Could not expand answers: {str(e)}"})
+
+
+@app.delete("/sample-papers/{paper_id}")
+def delete_sample_paper_endpoint(paper_id: int):
+    """Delete a saved sample paper by id."""
+    try:
+        deleted = delete_sample_paper(paper_id)
+        if not deleted:
+            return JSONResponse(status_code=404, content={"status": "error", "message": f"Sample paper {paper_id} not found."})
+        return {"status": "success", "deleted_id": paper_id}
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
 
 
 # ================= FRONTEND STATIC MOUNT =================

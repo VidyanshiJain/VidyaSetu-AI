@@ -27,7 +27,10 @@
       <div class="sidebar-section sidebar-notes-section">
         <div class="sidebar-section-header">
           <span>Explorer <span id="notesCountBadge" class="notes-count-badge">0</span></span>
-          <button type="button" id="toggleFolderFormBtn" class="btn-small-ghost">+ New Folder</button>
+          <div style="display:flex;gap:4px;">
+            <button type="button" id="sidebarQuizBtn" class="btn-small-ghost" title="Open Quiz Center">📝 Quiz</button>
+            <button type="button" id="toggleFolderFormBtn" class="btn-small-ghost">+ New Folder</button>
+          </div>
         </div>
 
         <div id="newFolderForm" class="new-folder-form hidden">
@@ -45,6 +48,47 @@
         </div>
 
         <div id="explorerTree" class="explorer-tree" role="tree" aria-label="Study Notes Explorer"></div>
+
+        <div class="sidebar-practice-divider"></div>
+        <div class="sidebar-practice-section" aria-label="Practice">
+          <div class="sidebar-practice-header">PRACTICE</div>
+          <div
+            id="sidebarNavQuizzes"
+            class="explorer-row sidebar-practice-row"
+            role="button"
+            tabindex="0"
+            title="Open Quizzes Workspace"
+          >
+            <div class="explorer-row-main">
+              <span class="explorer-icon">
+                <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="2.5" y="2.5" width="11" height="11" rx="2"></rect>
+                  <path d="M5.5 6h5M5.5 9h3.5M5.5 11.5h2"></path>
+                </svg>
+              </span>
+              <span class="explorer-label">Quizzes</span>
+            </div>
+            <span id="sidebarQuizzesCount" class="explorer-count-badge hidden">0</span>
+          </div>
+          <div
+            id="sidebarNavSamplePapers"
+            class="explorer-row sidebar-practice-row"
+            role="button"
+            tabindex="0"
+            title="Open Sample Papers Workspace"
+          >
+            <div class="explorer-row-main">
+              <span class="explorer-icon">
+                <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M4 2.5h5.5L13 6v7.5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1z"></path>
+                  <path d="M9.5 2.5V6H13M5.5 8.5h5M5.5 11h3.5"></path>
+                </svg>
+              </span>
+              <span class="explorer-label">Sample Papers</span>
+            </div>
+            <span id="sidebarPapersCount" class="explorer-count-badge hidden">0</span>
+          </div>
+        </div>
       </div>
     </aside>
 
@@ -242,6 +286,7 @@
           </button>
           <button type="button" class="revision-tab-pill" data-rev-scope="extractor" data-rev-tab="cheatsheet">📋 Cheat Sheet</button>
           <button type="button" class="revision-tab-pill" data-rev-scope="extractor" data-rev-tab="recall">🎯 Recall Q&A</button>
+          <button type="button" class="revision-tab-pill" data-rev-scope="extractor" data-rev-tab="quiz">📝 Quiz</button>
         </div>
 
         <div id="extractorRevisionPanel" class="revision-panel hidden"></div>
@@ -362,6 +407,7 @@
             </button>
             <button type="button" class="revision-tab-pill" data-rev-scope="saved" data-rev-tab="cheatsheet">📋 Cheat Sheet</button>
             <button type="button" class="revision-tab-pill" data-rev-scope="saved" data-rev-tab="recall">🎯 Recall Q&A</button>
+            <button type="button" class="revision-tab-pill" data-rev-scope="saved" data-rev-tab="quiz">📝 Quiz</button>
           </div>
 
           <div id="savedRevisionPanel" class="revision-panel hidden"></div>
@@ -373,6 +419,12 @@
           </div>
           </div><!-- /#savedNotesContentPanel -->
         </div><!-- /#savedNoteView -->
+
+        <!-- VIEW 3: DEDICATED QUIZZES WORKSPACE -->
+        <div id="quizzesWorkspaceView" class="practice-workspace-view hidden"></div>
+
+        <!-- VIEW 4: DEDICATED SAMPLE PAPERS WORKSPACE -->
+        <div id="samplePapersWorkspaceView" class="practice-workspace-view hidden"></div>
       </div>
     </main>
   </div>

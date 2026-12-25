@@ -27,6 +27,13 @@ const stopExtractBtn = document.getElementById("stopExtractBtn");
 // Sidebar & Library Elements
 const sidebar = document.getElementById("sidebar");
 const sidebarToggleBtn = document.getElementById("sidebarToggleBtn");
+const sidebarQuizBtn = document.getElementById("sidebarQuizBtn");
+const sidebarNavQuizzes = document.getElementById("sidebarNavQuizzes");
+const sidebarNavSamplePapers = document.getElementById("sidebarNavSamplePapers");
+const sidebarQuizzesCount = document.getElementById("sidebarQuizzesCount");
+const sidebarPapersCount = document.getElementById("sidebarPapersCount");
+const quizzesWorkspaceView = document.getElementById("quizzesWorkspaceView");
+const samplePapersWorkspaceView = document.getElementById("samplePapersWorkspaceView");
 const newNoteBtn = document.getElementById("newNoteBtn");
 const searchNotesInput = document.getElementById("searchNotesInput");
 const toggleFolderFormBtn = document.getElementById("toggleFolderFormBtn");
@@ -1297,8 +1304,24 @@ window.addEventListener("resize", () => {
 });
 
 // ===== VIEW NAVIGATION & DEDICATED SAVED NOTE VIEW =====
+function clearPracticeSidebarActive() {
+  try {
+    if (sidebarNavQuizzes) sidebarNavQuizzes.classList.remove("active");
+    if (sidebarNavSamplePapers) sidebarNavSamplePapers.classList.remove("active");
+  } catch (_) {}
+}
+
+function hidePracticeWorkspaces() {
+  try {
+    if (quizzesWorkspaceView) quizzesWorkspaceView.classList.add("hidden");
+    if (samplePapersWorkspaceView) samplePapersWorkspaceView.classList.add("hidden");
+    clearPracticeSidebarActive();
+  } catch (_) {}
+}
+
 function showExtractorView() {
   try {
+    hidePracticeWorkspaces();
     savedNoteView.classList.add("hidden");
     extractorView.classList.remove("hidden");
     activeSidebarNoteId = null;
@@ -1320,6 +1343,7 @@ function showExtractorView() {
 
 function showSavedNoteView() {
   try {
+    hidePracticeWorkspaces();
     extractorView.classList.add("hidden");
     savedNoteView.classList.remove("hidden");
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -1367,6 +1391,7 @@ function switchSavedNoteMode(targetMode) {
 
 backToExtractorBtn.addEventListener("click", () => {
   try {
+    if (typeof confirmLeaveActiveQuiz === "function" && !confirmLeaveActiveQuiz()) return;
     saveNotesFromElement(savedNotesDisplay, savedNoteState, savedNoteState.activeMode);
     showExtractorView();
   } catch (err) {
@@ -1639,6 +1664,7 @@ function renderExplorerTree() {
             </div>
             ${!isExpanded && totalNested > 0 ? `<span class="explorer-count-badge">${totalNested}</span>` : ""}
             <div class="explorer-actions">
+              <button type="button" class="explorer-action-btn btn-quiz-folder" data-folder-id="${f.id}" title="Quiz this Folder">📝</button>
               <button type="button" class="explorer-action-btn btn-add-subfolder" data-parent-id="${f.id}" title="New Subfolder">+</button>
               <button type="button" class="explorer-action-btn btn-rename-folder" data-folder-id="${f.id}" title="Rename Folder">✎</button>
               <button type="button" class="explorer-action-btn btn-delete-folder" data-folder-id="${f.id}" title="Delete Folder">🗑️</button>
@@ -1678,6 +1704,7 @@ function renderExplorerTree() {
             </div>
             ${!isExpanded && totalNested > 0 ? `<span class="explorer-count-badge">${totalNested}</span>` : ""}
             <div class="explorer-actions">
+              <button type="button" class="explorer-action-btn btn-quiz-subject" data-subject-label="${safeLabel}" title="Quiz this Subject">📝</button>
               <button type="button" class="explorer-action-btn btn-add-unit-to-subject" data-subject-label="${safeLabel}" title="New Folder in ${safeLabel}">+</button>
             </div>
           </div>
@@ -1825,6 +1852,36 @@ function bindExplorerEvents() {
       });
     });
 
+    explorerTree.querySelectorAll(".btn-quiz-subject").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        try {
+          e.stopPropagation();
+          const subj = btn.getAttribute("data-subject-label") || "";
+          if (subj && typeof openQuizCenter === "function") {
+            openQuizCenter({ scope_type: "subject", subject: subj, label: subj });
+          }
+        } catch (err) {
+          console.error("btn-quiz-subject error:", err);
+        }
+      });
+    });
+
+    explorerTree.querySelectorAll(".btn-quiz-folder").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        try {
+          e.stopPropagation();
+          const folderId = Number(btn.getAttribute("data-folder-id"));
+          const folderObj = (explorerState.folders || []).find((f) => Number(f.id) === folderId);
+          const label = folderObj ? getShortFolderLabel(folderObj) : `Folder #${folderId}`;
+          if (folderId && typeof openQuizCenter === "function") {
+            openQuizCenter({ scope_type: "folder", folder_id: folderId, label });
+          }
+        } catch (err) {
+          console.error("btn-quiz-folder error:", err);
+        }
+      });
+    });
+
     explorerTree.querySelectorAll(".explorer-note-row").forEach((row) => {
       row.addEventListener("click", (e) => {
         try {
@@ -1894,6 +1951,7 @@ function bindExplorerEvents() {
           if (!res.ok || data.status === "error") throw new Error(data.message || `HTTP ${res.status}`);
           await loadFolders();
           await loadSavedNotes();
+if (typeof refreshPracticeCounts === "function") refreshPracticeCounts();
         } catch (err) {
           console.error("btn-rename-folder error:", err);
           showToast(`Could not rename folder: ${err.message}`);
@@ -1941,6 +1999,7 @@ function bindExplorerEvents() {
           }
           await loadFolders();
           await loadSavedNotes();
+if (typeof refreshPracticeCounts === "function") refreshPracticeCounts();
           if (data.emptied_folder) {
             promptSingleEmptyFolder(data.emptied_folder);
           } else {
@@ -2163,6 +2222,9 @@ async function loadSavedNotes() {
 
 async function openSavedNote(noteId) {
   try {
+    if (typeof confirmLeaveActiveQuiz === "function" && !confirmLeaveActiveQuiz()) {
+      return;
+    }
     if (isExtracting) {
       if (!confirm("Extraction is still running. Switch notes and stop the current extraction?")) {
         return;
@@ -2315,6 +2377,7 @@ async function openSavedNote(noteId) {
       fetchNoteRevision("saved", note.id);
     }
     await loadSavedNotes();
+if (typeof refreshPracticeCounts === "function") refreshPracticeCounts();
   } catch (err) {
     console.error("openSavedNote error:", err);
     statusText.textContent = `Error opening note: ${err.message}`;
@@ -2324,6 +2387,9 @@ async function openSavedNote(noteId) {
 if (newNoteBtn) {
   newNoteBtn.addEventListener("click", () => {
     try {
+      if (typeof confirmLeaveActiveQuiz === "function" && !confirmLeaveActiveQuiz()) {
+        return;
+      }
       activeSourceMeta = { sourceType: "image", sourceRef: "" };
       currentYoutubeMeta = { url: "", videoId: "", title: "", thumbnailUrl: "", transcriptAvailable: true };
       pdfMeta = { totalPages: 0, isDigital: false };
@@ -2368,6 +2434,7 @@ if (newNoteBtn) {
       showExtractorView();
       renderExtractorState(selectedMode);
       loadSavedNotes();
+if (typeof refreshPracticeCounts === "function") refreshPracticeCounts();
     } catch (err) {
       console.error("newNoteBtn click error:", err);
     }
@@ -2380,6 +2447,7 @@ searchNotesInput.addEventListener("input", () => {
     searchDebounceTimer = setTimeout(() => {
       try {
         loadSavedNotes();
+if (typeof refreshPracticeCounts === "function") refreshPracticeCounts();
       } catch (err) {
         console.error("Debounced search error:", err);
       }
@@ -2496,6 +2564,7 @@ async function performSaveAsNewNote() {
 
     await loadFolders();
     await loadSavedNotes();
+if (typeof refreshPracticeCounts === "function") refreshPracticeCounts();
     if (newId && typeof revisionState !== "undefined" && revisionState.extractor) {
       revisionState.extractor.noteId = newId;
       if (pendingRevisionTabAfterSave) {
@@ -2569,6 +2638,7 @@ async function performUpdateExistingNote() {
 
     await loadFolders();
     await loadSavedNotes();
+if (typeof refreshPracticeCounts === "function") refreshPracticeCounts();
   } catch (err) {
     console.error("performUpdateExistingNote error:", err);
     if (statusText) statusText.textContent = `Update failed: ${err.message}`;
@@ -2823,6 +2893,7 @@ updateSavedNoteBtn.addEventListener("click", async () => {
     savedNoteStatusText.textContent = "Saved note updated!";
     await loadFolders();
     await loadSavedNotes();
+if (typeof refreshPracticeCounts === "function") refreshPracticeCounts();
   } catch (err) {
     console.error("updateSavedNoteBtn click error:", err);
     savedNoteStatusText.textContent = `Update failed: ${err.message}`;
@@ -2847,6 +2918,7 @@ deleteSavedNoteBtn.addEventListener("click", async () => {
     showExtractorView();
     await loadFolders();
     await loadSavedNotes();
+if (typeof refreshPracticeCounts === "function") refreshPracticeCounts();
     if (data.emptied_folder) {
       promptSingleEmptyFolder(data.emptied_folder);
     } else {
@@ -4234,6 +4306,7 @@ function initApp() {
     setMediaCategory("all");
     loadFolders();
     loadSavedNotes();
+if (typeof refreshPracticeCounts === "function") refreshPracticeCounts();
     checkEmptyFoldersBanner();
   } catch (err) {
     console.error("initApp error:", err);
@@ -4393,7 +4466,23 @@ async function switchRevisionTab(scope, targetTab) {
     const dom = getRevisionDom(scope);
     if (!st || !dom) return;
 
-    st.activeTab = targetTab || "notes";
+    const nextTab = targetTab || "notes";
+    if (nextTab === "quiz") {
+      const effectiveNoteId = scope === "saved" ? savedNoteState.noteId : lastSavedExtractorNoteId;
+      if (typeof openQuizzesWorkspace === "function") {
+        openQuizzesWorkspace({
+          preselectNoteIds: effectiveNoteId ? [Number(effectiveNoteId)] : [],
+        });
+      }
+      return;
+    }
+    if (st.activeTab === "quiz" && nextTab !== "quiz") {
+      if (typeof confirmLeaveActiveQuiz === "function" && !confirmLeaveActiveQuiz()) {
+        return;
+      }
+    }
+
+    st.activeTab = nextTab;
     if (dom.tabsBar) {
       dom.tabsBar.querySelectorAll(".revision-tab-pill").forEach((pill) => {
         pill.classList.toggle("active", pill.getAttribute("data-rev-tab") === st.activeTab);
@@ -4434,6 +4523,13 @@ function renderRevisionPanel(scope) {
     const dom = getRevisionDom(scope);
     if (!st || !dom || !dom.panel) return;
     const panel = dom.panel;
+
+    if (st.activeTab === "quiz") {
+      if (typeof renderQuizTab === "function") {
+        renderQuizTab(scope, panel, st);
+      }
+      return;
+    }
 
     if (!st.noteId) {
       const draftMsg =
@@ -5250,3 +5346,2184 @@ document.addEventListener("keydown", (e) => {
     console.error("Flashcards keydown handler error:", err);
   }
 });
+
+
+// =========================================================================
+// PRACTICE WORKSPACES: QUIZZES & SAMPLE PAPERS
+// =========================================================================
+
+function getAllSavedNotesList() {
+  try {
+    return Array.isArray(explorerState.notes) ? explorerState.notes : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function getNotesForFolderRecursive(folderId) {
+  try {
+    const folders = explorerState.folders || [];
+    const byId = new Map();
+    const childrenMap = new Map();
+    folders.forEach((f) => {
+      byId.set(Number(f.id), f);
+      if (f.parent_id !== null && f.parent_id !== undefined) {
+        const pid = Number(f.parent_id);
+        if (!childrenMap.has(pid)) childrenMap.set(pid, []);
+        childrenMap.get(pid).push(Number(f.id));
+      }
+    });
+    const collected = new Set();
+    const queue = [Number(folderId)];
+    while (queue.length > 0) {
+      const curr = queue.shift();
+      if (collected.has(curr)) continue;
+      collected.add(curr);
+      (childrenMap.get(curr) || []).forEach((cid) => queue.push(cid));
+    }
+    const matchedIds = [];
+    getAllSavedNotesList().forEach((n) => {
+      if (n.folder_id && collected.has(Number(n.folder_id))) {
+        matchedIds.push(Number(n.id));
+        return;
+      }
+      for (const fid of collected) {
+        const fObj = byId.get(fid);
+        if (
+          fObj &&
+          String(n.subject || "").trim().toLowerCase() === String(fObj.subject || "").trim().toLowerCase() &&
+          String(n.unit || "").trim().toLowerCase() === String(fObj.unit || "").trim().toLowerCase()
+        ) {
+          matchedIds.push(Number(n.id));
+          break;
+        }
+      }
+    });
+    return matchedIds;
+  } catch (err) {
+    console.error("getNotesForFolderRecursive error:", err);
+    return [];
+  }
+}
+
+function getNotesForSubject(subjectName) {
+  try {
+    const target = String(subjectName || "").trim().toLowerCase();
+    return getAllSavedNotesList()
+      .filter((n) => String(n.subject || "").trim().toLowerCase() === target)
+      .map((n) => Number(n.id));
+  } catch (_) {
+    return [];
+  }
+}
+
+function renderGroupedNotePickerHtml(pickerId, selectedIdsSet, searchQuery = "") {
+  try {
+    const notes = getAllSavedNotesList();
+    if (notes.length === 0) {
+      return `
+        <div class="note-picker-box">
+          <div class="sidebar-empty" style="text-align:left;padding:6px 0;">
+            No saved notes yet. Extract and save a note first to select it here.
+          </div>
+        </div>
+      `;
+    }
+
+    const q = String(searchQuery || "").trim().toLowerCase();
+    const filteredNotes = q
+      ? notes.filter(
+          (n) =>
+            String(n.title || "").toLowerCase().includes(q) ||
+            String(n.subject || "").toLowerCase().includes(q) ||
+            String(n.unit || "").toLowerCase().includes(q)
+        )
+      : notes;
+
+    // Group by Subject -> Unit
+    const subjMap = new Map();
+    filteredNotes.forEach((n) => {
+      const subj = String(n.subject || "General").trim() || "General";
+      const unit = String(n.unit || "Unit 1").trim() || "Unit 1";
+      const sKey = subj.toLowerCase();
+      if (!subjMap.has(sKey)) subjMap.set(sKey, { label: subj, units: new Map() });
+      const sObj = subjMap.get(sKey);
+      const uKey = unit.toLowerCase();
+      if (!sObj.units.has(uKey)) sObj.units.set(uKey, { label: unit, notes: [] });
+      sObj.units.get(uKey).notes.push(n);
+    });
+
+    const selectedCount = selectedIdsSet.size;
+    const sortedSubjects = Array.from(subjMap.values()).sort((a, b) =>
+      a.label.localeCompare(b.label, undefined, { sensitivity: "base" })
+    );
+
+    const treeHtml =
+      sortedSubjects.length === 0
+        ? `<div class="sidebar-empty" style="text-align:left;padding:6px 0;">No notes match "${escapeHtml(searchQuery)}".</div>`
+        : sortedSubjects
+            .map((sObj) => {
+              const allSubjNoteIds = [];
+              sObj.units.forEach((uObj) => uObj.notes.forEach((n) => allSubjNoteIds.push(Number(n.id))));
+              const allSubjChecked =
+                allSubjNoteIds.length > 0 && allSubjNoteIds.every((id) => selectedIdsSet.has(id));
+
+              const unitsHtml = Array.from(sObj.units.values())
+                .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }))
+                .map((uObj) => {
+                  const uNoteIds = uObj.notes.map((n) => Number(n.id));
+                  const allUnitChecked = uNoteIds.length > 0 && uNoteIds.every((id) => selectedIdsSet.has(id));
+                  const notesHtml = [...uObj.notes]
+                    .sort((a, b) => String(a.title || "").localeCompare(String(b.title || ""), undefined, { sensitivity: "base" }))
+                    .map((n) => {
+                      const nid = Number(n.id);
+                      const checked = selectedIdsSet.has(nid);
+                      return `
+                        <label class="note-picker-note-row">
+                          <input type="checkbox" class="np-note-cb" data-note-id="${nid}" ${checked ? "checked" : ""} />
+                          <span>${escapeHtml(n.title || "Untitled Note")}</span>
+                        </label>
+                      `;
+                    })
+                    .join("");
+
+                  return `
+                    <div class="note-picker-unit-block">
+                      <label class="note-picker-unit-row">
+                        <input type="checkbox" class="np-unit-cb" data-note-ids="${uNoteIds.join(",")}" ${allUnitChecked ? "checked" : ""} />
+                        <span>${escapeHtml(uObj.label)} (${uNoteIds.length})</span>
+                      </label>
+                      <div class="note-picker-notes-list">${notesHtml}</div>
+                    </div>
+                  `;
+                })
+                .join("");
+
+              return `
+                <div class="note-picker-group">
+                  <label class="note-picker-group-row">
+                    <input type="checkbox" class="np-subj-cb" data-note-ids="${allSubjNoteIds.join(",")}" ${allSubjChecked ? "checked" : ""} />
+                    <span>${escapeHtml(sObj.label)} (${allSubjNoteIds.length})</span>
+                  </label>
+                  ${unitsHtml}
+                </div>
+              `;
+            })
+            .join("");
+
+    return `
+      <div class="note-picker-box" id="${escapeHtml(pickerId)}">
+        <div class="note-picker-toolbar">
+          <input
+            type="text"
+            class="note-picker-search"
+            placeholder="Filter saved notes..."
+            value="${escapeHtml(searchQuery)}"
+          />
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span class="quiz-scope-badge">${selectedCount} ${selectedCount === 1 ? "note" : "notes"} selected</span>
+            <button type="button" class="btn-rev-secondary np-select-all" style="font-size:12px;padding:4px 8px;">Select All</button>
+            <button type="button" class="btn-rev-secondary np-clear-all" style="font-size:12px;padding:4px 8px;">Clear</button>
+          </div>
+        </div>
+        <div class="note-picker-tree">${treeHtml}</div>
+      </div>
+    `;
+  } catch (err) {
+    console.error("renderGroupedNotePickerHtml error:", err);
+    return "";
+  }
+}
+
+function bindGroupedNotePickerEvents(containerEl, selectedIdsSet, onUpdate, onSearchChange) {
+  try {
+    if (!containerEl) return;
+
+    const searchInput = containerEl.querySelector(".note-picker-search");
+    if (searchInput) {
+      searchInput.addEventListener("input", () => {
+        if (typeof onSearchChange === "function") onSearchChange(searchInput.value);
+      });
+    }
+
+    const selectAllBtn = containerEl.querySelector(".np-select-all");
+    if (selectAllBtn) {
+      selectAllBtn.addEventListener("click", () => {
+        getAllSavedNotesList().forEach((n) => selectedIdsSet.add(Number(n.id)));
+        if (typeof onUpdate === "function") onUpdate();
+      });
+    }
+
+    const clearAllBtn = containerEl.querySelector(".np-clear-all");
+    if (clearAllBtn) {
+      clearAllBtn.addEventListener("click", () => {
+        selectedIdsSet.clear();
+        if (typeof onUpdate === "function") onUpdate();
+      });
+    }
+
+    containerEl.querySelectorAll(".np-subj-cb, .np-unit-cb").forEach((cb) => {
+      cb.addEventListener("change", () => {
+        const ids = String(cb.getAttribute("data-note-ids") || "")
+          .split(",")
+          .map((x) => Number(x.trim()))
+          .filter((x) => x > 0);
+        ids.forEach((id) => {
+          if (cb.checked) selectedIdsSet.add(id);
+          else selectedIdsSet.delete(id);
+        });
+        if (typeof onUpdate === "function") onUpdate();
+      });
+    });
+
+    containerEl.querySelectorAll(".np-note-cb").forEach((cb) => {
+      cb.addEventListener("change", () => {
+        const id = Number(cb.getAttribute("data-note-id"));
+        if (id > 0) {
+          if (cb.checked) selectedIdsSet.add(id);
+          else selectedIdsSet.delete(id);
+        }
+        if (typeof onUpdate === "function") onUpdate();
+      });
+    });
+  } catch (err) {
+    console.error("bindGroupedNotePickerEvents error:", err);
+  }
+}
+
+async function refreshPracticeCounts() {
+  try {
+    const [qRes, spRes] = await Promise.all([
+      fetch(`${API_BASE}/quizzes`).catch(() => null),
+      fetch(`${API_BASE}/sample-papers`).catch(() => null),
+    ]);
+    if (qRes && qRes.ok) {
+      const qData = await qRes.json();
+      const qCount = Array.isArray(qData.quizzes) ? qData.quizzes.length : 0;
+      if (sidebarQuizzesCount) {
+        sidebarQuizzesCount.textContent = String(qCount);
+        sidebarQuizzesCount.classList.toggle("hidden", qCount === 0);
+      }
+    }
+    if (spRes && spRes.ok) {
+      const spData = await spRes.json();
+      const spCount = Array.isArray(spData.sample_papers) ? spData.sample_papers.length : 0;
+      if (sidebarPapersCount) {
+        sidebarPapersCount.textContent = String(spCount);
+        sidebarPapersCount.classList.toggle("hidden", spCount === 0);
+      }
+    }
+  } catch (err) {
+    console.error("refreshPracticeCounts error:", err);
+  }
+}
+
+// =========================================================================
+// QUIZZES WORKSPACE (REUSING & EXTENDING PHASE 7A)
+// =========================================================================
+
+const quizState = {
+  subTab: "create", // "create" | "saved"
+  view: "setup", // "setup" | "runner" | "results" | "attempts"
+  selectedNoteIds: new Set(),
+  noteSearch: "",
+  customTitle: "",
+  setupConfig: {
+    num_questions: 10,
+    difficulty: "mixed",
+    time_limit_minutes: 10,
+  },
+  savedQuizzes: [],
+  loadingList: false,
+  generating: false,
+  errorMsg: "",
+  activeQuiz: null,
+  currentIdx: 0,
+  answers: {},
+  remainingSeconds: 0,
+  elapsedSeconds: 0,
+  timerId: null,
+  submitting: false,
+  lastAttemptResult: null,
+  reviewFilter: "all",
+  attemptsQuizId: null,
+  attemptsQuizTitle: "",
+  attemptsList: [],
+};
+
+function clearQuizTimer() {
+  try {
+    if (quizState.timerId !== null) {
+      clearInterval(quizState.timerId);
+      quizState.timerId = null;
+    }
+  } catch (err) {
+    console.error("clearQuizTimer error:", err);
+  }
+}
+
+function formatQuizSeconds(totalSec) {
+  try {
+    const s = Math.max(0, Math.floor(Number(totalSec) || 0));
+    const mins = Math.floor(s / 60);
+    const secs = s % 60;
+    return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  } catch (_) {
+    return "00:00";
+  }
+}
+
+function isQuizRunnerActive() {
+  return quizState.view === "runner" && Boolean(quizState.activeQuiz);
+}
+
+function confirmLeaveActiveQuiz() {
+  try {
+    if (!isQuizRunnerActive()) return true;
+    const ok = confirm("Quiz in progress. Leave without submitting?");
+    if (ok) {
+      clearQuizTimer();
+      quizState.activeQuiz = null;
+      quizState.view = "setup";
+    }
+    return ok;
+  } catch (err) {
+    console.error("confirmLeaveActiveQuiz error:", err);
+    return true;
+  }
+}
+
+async function openQuizzesWorkspace(opts = {}) {
+  try {
+    if (!confirmLeaveActiveQuiz()) return;
+
+    if (Array.isArray(opts.preselectNoteIds) && opts.preselectNoteIds.length > 0) {
+      quizState.selectedNoteIds = new Set(opts.preselectNoteIds.map((x) => Number(x)));
+      quizState.subTab = "create";
+    }
+    if (opts.subTab) quizState.subTab = opts.subTab;
+    quizState.view = "setup";
+    quizState.errorMsg = "";
+
+    if (extractorView) extractorView.classList.add("hidden");
+    if (savedNoteView) savedNoteView.classList.add("hidden");
+    if (samplePapersWorkspaceView) samplePapersWorkspaceView.classList.add("hidden");
+    if (quizzesWorkspaceView) quizzesWorkspaceView.classList.remove("hidden");
+
+    activeSidebarNoteId = null;
+    if (explorerTree) {
+      explorerTree.querySelectorAll(".explorer-note-row").forEach((el) => el.classList.remove("active"));
+    }
+    clearPracticeSidebarActive();
+    if (sidebarNavQuizzes) sidebarNavQuizzes.classList.add("active");
+
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    renderQuizzesWorkspace();
+    await fetchAllQuizzes();
+    renderQuizzesWorkspace();
+  } catch (err) {
+    console.error("openQuizzesWorkspace error:", err);
+  }
+}
+
+function openQuizCenter(scopeOverride = null) {
+  try {
+    let preselect = [];
+    if (scopeOverride && scopeOverride.scope_type === "folder" && scopeOverride.folder_id) {
+      preselect = getNotesForFolderRecursive(scopeOverride.folder_id);
+    } else if (scopeOverride && scopeOverride.scope_type === "subject" && scopeOverride.subject) {
+      preselect = getNotesForSubject(scopeOverride.subject);
+    } else if (scopeOverride && scopeOverride.scope_type === "note" && scopeOverride.note_id) {
+      preselect = [Number(scopeOverride.note_id)];
+    }
+    openQuizzesWorkspace({ preselectNoteIds: preselect, subTab: "create" });
+  } catch (err) {
+    console.error("openQuizCenter error:", err);
+  }
+}
+
+if (sidebarNavQuizzes) {
+  sidebarNavQuizzes.addEventListener("click", () => openQuizzesWorkspace());
+  sidebarNavQuizzes.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      openQuizzesWorkspace();
+    }
+  });
+}
+
+if (sidebarQuizBtn) {
+  sidebarQuizBtn.addEventListener("click", () => openQuizzesWorkspace());
+}
+
+async function fetchAllQuizzes() {
+  try {
+    quizState.loadingList = true;
+    const res = await fetch(`${API_BASE}/quizzes`);
+    const data = await res.json();
+    if (!res.ok || data.status === "error") {
+      throw new Error(data.detail || data.message || `HTTP ${res.status}`);
+    }
+    quizState.savedQuizzes = Array.isArray(data.quizzes) ? data.quizzes : [];
+    if (sidebarQuizzesCount) {
+      sidebarQuizzesCount.textContent = String(quizState.savedQuizzes.length);
+      sidebarQuizzesCount.classList.toggle("hidden", quizState.savedQuizzes.length === 0);
+    }
+  } catch (err) {
+    console.error("fetchAllQuizzes error:", err);
+    quizState.errorMsg = err.message || "Could not load quizzes.";
+  } finally {
+    quizState.loadingList = false;
+  }
+}
+
+function renderQuizzesWorkspace() {
+  try {
+    if (!quizzesWorkspaceView) return;
+    if (quizState.view === "runner" && quizState.activeQuiz) {
+      renderQuizRunnerView(quizzesWorkspaceView);
+      return;
+    }
+    if (quizState.view === "results" && quizState.lastAttemptResult) {
+      renderQuizResultsView(quizzesWorkspaceView);
+      return;
+    }
+    if (quizState.view === "attempts") {
+      renderQuizAttemptsView(quizzesWorkspaceView);
+      return;
+    }
+
+    const totalSaved = quizState.savedQuizzes.length;
+    const errHtml = quizState.errorMsg
+      ? `<div class="rev-notice-banner" style="background:#fef2f2;border-color:#fecaca;color:#b91c1c;">⚠️ ${escapeHtml(quizState.errorMsg)}</div>`
+      : "";
+
+    let bodyHtml = "";
+    if (quizState.subTab === "create") {
+      const cfg = quizState.setupConfig;
+      const pickerHtml = renderGroupedNotePickerHtml("quizNotePicker", quizState.selectedNoteIds, quizState.noteSearch);
+      bodyHtml = `
+        <div class="quiz-setup-card">
+          <div style="margin-bottom:10px;">
+            <label style="display:block;font-size:12px;font-weight:600;color:var(--text-muted);margin-bottom:6px;">Select Notes for Quiz</label>
+            ${pickerHtml}
+          </div>
+          <div class="quiz-controls-grid" style="margin-top:12px;">
+            <div class="quiz-field">
+              <label for="quizCustomTitleInput">Quiz Title (Optional)</label>
+              <input type="text" id="quizCustomTitleInput" placeholder="Auto-generated if blank" value="${escapeHtml(quizState.customTitle)}" />
+            </div>
+            <div class="quiz-field">
+              <label for="quizNumSelect">Questions</label>
+              <select id="quizNumSelect">
+                ${[5, 10, 15, 20]
+                  .map((n) => `<option value="${n}" ${cfg.num_questions === n ? "selected" : ""}>${n} Questions</option>`)
+                  .join("")}
+              </select>
+            </div>
+            <div class="quiz-field">
+              <label for="quizDiffSelect">Difficulty</label>
+              <select id="quizDiffSelect">
+                ${[
+                  { v: "easy", l: "Easy" },
+                  { v: "medium", l: "Medium" },
+                  { v: "hard", l: "Hard" },
+                  { v: "mixed", l: "Mixed" },
+                ]
+                  .map((d) => `<option value="${d.v}" ${cfg.difficulty === d.v ? "selected" : ""}>${d.l}</option>`)
+                  .join("")}
+              </select>
+            </div>
+            <div class="quiz-field">
+              <label for="quizTimerSelect">Timer</label>
+              <select id="quizTimerSelect">
+                ${[
+                  { v: 0, l: "No Timer" },
+                  { v: 5, l: "5 min" },
+                  { v: 10, l: "10 min" },
+                  { v: 15, l: "15 min" },
+                  { v: 20, l: "20 min" },
+                  { v: 30, l: "30 min" },
+                ]
+                  .map((t) => `<option value="${t.v}" ${cfg.time_limit_minutes === t.v ? "selected" : ""}>${t.l}</option>`)
+                  .join("")}
+              </select>
+            </div>
+          </div>
+          <div style="margin-top:14px;display:flex;gap:10px;align-items:center;">
+            <button type="button" id="btnGenerateQuiz" class="btn-rev-primary" ${quizState.generating ? "disabled" : ""}>
+              ${quizState.generating ? "⏳ Generating Quiz..." : "✨ Generate Quiz"}
+            </button>
+          </div>
+        </div>
+      `;
+    } else {
+      bodyHtml = quizState.loadingList
+        ? `<div class="loading">Loading saved quizzes...</div>`
+        : totalSaved === 0
+        ? `<div class="rev-empty-card"><p>No saved quizzes yet. Switch to "Create Quiz" to generate one from your notes.</p></div>`
+        : `<div class="quiz-saved-list">
+            ${quizState.savedQuizzes
+              .map((q) => {
+                const timerText = q.time_limit_seconds > 0 ? `${Math.round(q.time_limit_seconds / 60)} min` : "Untimed";
+                const noteCount = Array.isArray(q.note_ids) && q.note_ids.length > 0 ? `${q.note_ids.length} ${q.note_ids.length === 1 ? "note" : "notes"}` : q.scope_type;
+                const scoreText =
+                  q.attempt_count > 0
+                    ? `Best: ${Math.round(q.best_score_pct)}% · Last: ${Math.round(q.last_score_pct)}% (${q.attempt_count} ${q.attempt_count === 1 ? "attempt" : "attempts"})`
+                    : "Not attempted yet";
+                return `
+                  <div class="quiz-saved-item" data-quiz-id="${q.id}">
+                    <div class="quiz-saved-info">
+                      <div class="quiz-saved-title">${escapeHtml(q.title)}</div>
+                      <div class="quiz-saved-meta">
+                        ${escapeHtml(noteCount)} · ${q.num_questions} Qs · ${escapeHtml(q.difficulty)} · ${escapeHtml(timerText)} · ${escapeHtml(scoreText)}
+                      </div>
+                    </div>
+                    <div class="quiz-saved-actions">
+                      <button type="button" class="btn-rev-primary btn-start-quiz" data-quiz-id="${q.id}">
+                        ${q.attempt_count > 0 ? "Retake" : "Start"}
+                      </button>
+                      ${
+                        q.last_attempt_id
+                          ? `<button type="button" class="btn-rev-secondary btn-last-result" data-quiz-id="${q.id}" data-attempt-id="${q.last_attempt_id}">Last Result</button>`
+                          : ""
+                      }
+                      ${
+                        q.attempt_count > 0
+                          ? `<button type="button" class="btn-rev-secondary btn-view-attempts" data-quiz-id="${q.id}" data-quiz-title="${escapeHtml(q.title)}">Attempts</button>`
+                          : ""
+                      }
+                      <button type="button" class="btn-rev-secondary btn-delete-quiz" data-quiz-id="${q.id}" title="Delete Quiz">🗑️</button>
+                    </div>
+                  </div>
+                `;
+              })
+              .join("")}
+          </div>`;
+    }
+
+    quizzesWorkspaceView.innerHTML = `
+      <div class="practice-workspace-header">
+        <div>
+          <h2 class="practice-workspace-title">Quizzes</h2>
+          <p class="practice-workspace-subtitle">Generate timed MCQ practice quizzes grounded in your saved study notes.</p>
+        </div>
+        <div class="practice-subtabs" role="tablist">
+          <button type="button" class="practice-subtab-btn ${quizState.subTab === "create" ? "active" : ""}" data-q-tab="create">Create Quiz</button>
+          <button type="button" class="practice-subtab-btn ${quizState.subTab === "saved" ? "active" : ""}" data-q-tab="saved">Saved Quizzes (${totalSaved})</button>
+        </div>
+      </div>
+      ${errHtml}
+      ${bodyHtml}
+    `;
+
+    quizzesWorkspaceView.querySelectorAll("[data-q-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        quizState.subTab = btn.getAttribute("data-q-tab") || "create";
+        quizState.errorMsg = "";
+        renderQuizzesWorkspace();
+      });
+    });
+
+    const pickerEl = quizzesWorkspaceView.querySelector("#quizNotePicker");
+    if (pickerEl) {
+      bindGroupedNotePickerEvents(
+        pickerEl,
+        quizState.selectedNoteIds,
+        () => renderQuizzesWorkspace(),
+        (val) => {
+          quizState.noteSearch = val;
+          renderQuizzesWorkspace();
+          const newInput = quizzesWorkspaceView.querySelector(".note-picker-search");
+          if (newInput) {
+            newInput.focus();
+            newInput.setSelectionRange(val.length, val.length);
+          }
+        }
+      );
+    }
+
+    const titleIn = quizzesWorkspaceView.querySelector("#quizCustomTitleInput");
+    const numSel = quizzesWorkspaceView.querySelector("#quizNumSelect");
+    const diffSel = quizzesWorkspaceView.querySelector("#quizDiffSelect");
+    const timerSel = quizzesWorkspaceView.querySelector("#quizTimerSelect");
+    if (titleIn) titleIn.addEventListener("input", () => { quizState.customTitle = titleIn.value; });
+    if (numSel) numSel.addEventListener("change", () => { quizState.setupConfig.num_questions = Number(numSel.value) || 10; });
+    if (diffSel) diffSel.addEventListener("change", () => { quizState.setupConfig.difficulty = diffSel.value || "mixed"; });
+    if (timerSel) timerSel.addEventListener("change", () => { quizState.setupConfig.time_limit_minutes = Number(timerSel.value) || 0; });
+
+    const genBtn = quizzesWorkspaceView.querySelector("#btnGenerateQuiz");
+    if (genBtn) genBtn.addEventListener("click", generateAndOpenQuiz);
+
+    quizzesWorkspaceView.querySelectorAll(".btn-start-quiz").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const qId = Number(btn.getAttribute("data-quiz-id"));
+        if (qId) startQuizById(qId);
+      });
+    });
+    quizzesWorkspaceView.querySelectorAll(".btn-last-result").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const qId = Number(btn.getAttribute("data-quiz-id"));
+        const aId = Number(btn.getAttribute("data-attempt-id"));
+        if (qId && aId) viewAttemptDetail(qId, aId);
+      });
+    });
+    quizzesWorkspaceView.querySelectorAll(".btn-view-attempts").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const qId = Number(btn.getAttribute("data-quiz-id"));
+        const qTitle = btn.getAttribute("data-quiz-title") || "Quiz";
+        if (qId) openQuizAttempts(qId, qTitle);
+      });
+    });
+    quizzesWorkspaceView.querySelectorAll(".btn-delete-quiz").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const qId = Number(btn.getAttribute("data-quiz-id"));
+        if (qId) deleteQuizById(qId);
+      });
+    });
+  } catch (err) {
+    console.error("renderQuizzesWorkspace error:", err);
+  }
+}
+
+async function generateAndOpenQuiz() {
+  try {
+    if (quizState.generating) return;
+    const selectedIds = Array.from(quizState.selectedNoteIds);
+    if (selectedIds.length === 0) {
+      quizState.errorMsg = "Please select at least one note to generate a quiz.";
+      renderQuizzesWorkspace();
+      return;
+    }
+
+    quizState.generating = true;
+    quizState.errorMsg = "";
+    renderQuizzesWorkspace();
+
+    const payload = {
+      title: quizState.customTitle.trim() || null,
+      scope_type: "selected",
+      note_ids: selectedIds,
+      num_questions: quizState.setupConfig.num_questions,
+      difficulty: quizState.setupConfig.difficulty,
+      time_limit_minutes: quizState.setupConfig.time_limit_minutes,
+    };
+
+    const res = await fetch(`${API_BASE}/quizzes/generate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok || data.status === "error" || !data.quiz) {
+      throw new Error(data.detail || data.message || `HTTP ${res.status}`);
+    }
+
+    quizState.generating = false;
+    await fetchAllQuizzes();
+    beginQuizSession(data.quiz);
+  } catch (err) {
+    console.error("generateAndOpenQuiz error:", err);
+    quizState.generating = false;
+    quizState.errorMsg = err.message || "Could not generate quiz. Please try again.";
+    renderQuizzesWorkspace();
+  }
+}
+
+async function startQuizById(quizId) {
+  try {
+    quizState.errorMsg = "";
+    const res = await fetch(`${API_BASE}/quizzes/${quizId}`);
+    const data = await res.json();
+    if (!res.ok || data.status === "error" || !data.quiz) {
+      throw new Error(data.detail || data.message || `HTTP ${res.status}`);
+    }
+    beginQuizSession(data.quiz);
+  } catch (err) {
+    console.error("startQuizById error:", err);
+    quizState.errorMsg = err.message || "Could not start quiz.";
+    renderQuizzesWorkspace();
+  }
+}
+
+function beginQuizSession(quiz) {
+  try {
+    clearQuizTimer();
+    quizState.activeQuiz = quiz;
+    quizState.currentIdx = 0;
+    quizState.answers = {};
+    quizState.elapsedSeconds = 0;
+    quizState.remainingSeconds = Number(quiz.time_limit_seconds) || 0;
+    quizState.submitting = false;
+    quizState.view = "runner";
+    startQuizTimer();
+    renderQuizzesWorkspace();
+  } catch (err) {
+    console.error("beginQuizSession error:", err);
+  }
+}
+
+function startQuizTimer() {
+  try {
+    clearQuizTimer();
+    if (!quizState.activeQuiz) return;
+    const hasCountdown = Number(quizState.activeQuiz.time_limit_seconds) > 0;
+
+    quizState.timerId = setInterval(() => {
+      try {
+        if (!isQuizRunnerActive()) {
+          clearQuizTimer();
+          return;
+        }
+        quizState.elapsedSeconds += 1;
+        if (hasCountdown) {
+          quizState.remainingSeconds = Math.max(0, quizState.remainingSeconds - 1);
+          const badge = quizzesWorkspaceView ? quizzesWorkspaceView.querySelector("#quizTimerBadge") : null;
+          if (badge) {
+            badge.textContent = `⏱ ${formatQuizSeconds(quizState.remainingSeconds)}`;
+            badge.classList.remove("timer-amber", "timer-red");
+            if (quizState.remainingSeconds < 30) badge.classList.add("timer-red");
+            else if (quizState.remainingSeconds < 120) badge.classList.add("timer-amber");
+          }
+          if (quizState.remainingSeconds <= 0) {
+            clearQuizTimer();
+            if (typeof showToast === "function") {
+              showToast("Time's up! Submitting your quiz...", "info");
+            }
+            submitActiveQuiz(true);
+          }
+        }
+      } catch (tickErr) {
+        console.error("Quiz timer tick error:", tickErr);
+      }
+    }, 1000);
+  } catch (err) {
+    console.error("startQuizTimer error:", err);
+  }
+}
+
+function renderQuizRunnerView(panel) {
+  try {
+    const quiz = quizState.activeQuiz;
+    if (!quiz || !Array.isArray(quiz.questions) || quiz.questions.length === 0) {
+      quizState.view = "setup";
+      renderQuizzesWorkspace();
+      return;
+    }
+
+    const total = quiz.questions.length;
+    if (quizState.currentIdx >= total) quizState.currentIdx = total - 1;
+    if (quizState.currentIdx < 0) quizState.currentIdx = 0;
+
+    const q = quiz.questions[quizState.currentIdx];
+    const selectedOpt = quizState.answers[String(q.id)];
+    const answeredCount = quiz.questions.filter(
+      (item) => quizState.answers[String(item.id)] !== undefined && quizState.answers[String(item.id)] !== null
+    ).length;
+
+    const hasTimer = Number(quiz.time_limit_seconds) > 0;
+    let timerClass = "";
+    if (hasTimer) {
+      if (quizState.remainingSeconds < 30) timerClass = "timer-red";
+      else if (quizState.remainingSeconds < 120) timerClass = "timer-amber";
+    }
+
+    const letters = ["A", "B", "C", "D"];
+
+    panel.innerHTML = `
+      <div class="quiz-runner-header">
+        <div>
+          <div class="quiz-runner-title">${escapeHtml(quiz.title)}</div>
+          <div class="quiz-runner-progress">Question ${quizState.currentIdx + 1} of ${total} · ${answeredCount} answered</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:10px;">
+          ${
+            hasTimer
+              ? `<span id="quizTimerBadge" class="quiz-timer-badge ${timerClass}">⏱ ${formatQuizSeconds(quizState.remainingSeconds)}</span>`
+              : `<span class="quiz-timer-badge">Untimed</span>`
+          }
+          <button type="button" id="btnSubmitQuizTop" class="btn-rev-primary" ${quizState.submitting ? "disabled" : ""}>
+            ${quizState.submitting ? "Submitting..." : "Submit Quiz"}
+          </button>
+          <button type="button" id="btnExitQuiz" class="btn-rev-secondary">Exit</button>
+        </div>
+      </div>
+
+      <div class="quiz-nav-strip">
+        ${quiz.questions
+          .map((item, idx) => {
+            const isAns = quizState.answers[String(item.id)] !== undefined && quizState.answers[String(item.id)] !== null;
+            const isCurr = idx === quizState.currentIdx;
+            return `<button type="button" class="quiz-nav-dot ${isAns ? "answered" : ""} ${isCurr ? "current" : ""}" data-q-idx="${idx}">${idx + 1}</button>`;
+          })
+          .join("")}
+      </div>
+
+      <div class="quiz-question-card">
+        <div class="quiz-question-top">
+          <span>Question ${quizState.currentIdx + 1}</span>
+          ${q.topic ? `<span class="quiz-scope-badge">${escapeHtml(q.topic)}</span>` : ""}
+        </div>
+        <div class="quiz-question-text">${escapeHtml(q.question)}</div>
+        <div class="quiz-options-list">
+          ${(q.options || [])
+            .map((optText, oIdx) => {
+              const isSelected = selectedOpt === oIdx;
+              return `
+                <button type="button" class="quiz-option-row ${isSelected ? "selected" : ""}" data-opt-idx="${oIdx}">
+                  <span class="quiz-option-letter">${letters[oIdx] || oIdx + 1}</span>
+                  <span class="quiz-option-text">${escapeHtml(optText)}</span>
+                </button>
+              `;
+            })
+            .join("")}
+        </div>
+      </div>
+
+      <div class="quiz-runner-footer">
+        <div style="display:flex;gap:8px;">
+          <button type="button" id="btnQuizPrev" class="btn-rev-secondary" ${quizState.currentIdx === 0 ? "disabled" : ""}>← Previous</button>
+          <button type="button" id="btnQuizClear" class="btn-rev-secondary" ${selectedOpt === undefined || selectedOpt === null ? "disabled" : ""}>Clear Choice</button>
+        </div>
+        <div style="display:flex;gap:8px;">
+          ${
+            quizState.currentIdx < total - 1
+              ? `<button type="button" id="btnQuizNext" class="btn-rev-primary">Next →</button>`
+              : `<button type="button" id="btnSubmitQuizBottom" class="btn-rev-primary" ${quizState.submitting ? "disabled" : ""}>Finish & Submit</button>`
+          }
+        </div>
+      </div>
+    `;
+
+    panel.querySelectorAll(".quiz-nav-dot").forEach((dot) => {
+      dot.addEventListener("click", () => {
+        const idx = Number(dot.getAttribute("data-q-idx"));
+        if (!Number.isNaN(idx)) {
+          quizState.currentIdx = idx;
+          renderQuizzesWorkspace();
+        }
+      });
+    });
+
+    panel.querySelectorAll(".quiz-option-row").forEach((row) => {
+      row.addEventListener("click", () => {
+        const oIdx = Number(row.getAttribute("data-opt-idx"));
+        if (!Number.isNaN(oIdx)) {
+          quizState.answers[String(q.id)] = oIdx;
+          renderQuizzesWorkspace();
+        }
+      });
+    });
+
+    const prevBtn = panel.querySelector("#btnQuizPrev");
+    if (prevBtn) prevBtn.addEventListener("click", () => { if (quizState.currentIdx > 0) { quizState.currentIdx -= 1; renderQuizzesWorkspace(); } });
+
+    const nextBtn = panel.querySelector("#btnQuizNext");
+    if (nextBtn) nextBtn.addEventListener("click", () => { if (quizState.currentIdx < total - 1) { quizState.currentIdx += 1; renderQuizzesWorkspace(); } });
+
+    const clearBtn = panel.querySelector("#btnQuizClear");
+    if (clearBtn) clearBtn.addEventListener("click", () => { delete quizState.answers[String(q.id)]; renderQuizzesWorkspace(); });
+
+    const exitBtn = panel.querySelector("#btnExitQuiz");
+    if (exitBtn) exitBtn.addEventListener("click", () => { if (confirmLeaveActiveQuiz()) renderQuizzesWorkspace(); });
+
+    const submitHandler = () => {
+      const unanswered = total - answeredCount;
+      if (unanswered > 0 && !confirm(`You have ${unanswered} unanswered question${unanswered === 1 ? "" : "s"}. Submit anyway?`)) {
+        return;
+      }
+      submitActiveQuiz(false);
+    };
+    const subTop = panel.querySelector("#btnSubmitQuizTop");
+    const subBot = panel.querySelector("#btnSubmitQuizBottom");
+    if (subTop) subTop.addEventListener("click", submitHandler);
+    if (subBot) subBot.addEventListener("click", submitHandler);
+  } catch (err) {
+    console.error("renderQuizRunnerView error:", err);
+  }
+}
+
+async function submitActiveQuiz(timedOut = false) {
+  try {
+    if (!quizState.activeQuiz || quizState.submitting) return;
+    quizState.submitting = true;
+    clearQuizTimer();
+
+    const quizId = quizState.activeQuiz.id;
+    const res = await fetch(`${API_BASE}/quizzes/${quizId}/submit`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        answers: quizState.answers,
+        time_taken_seconds: quizState.elapsedSeconds,
+        timed_out: Boolean(timedOut),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || data.status === "error") {
+      throw new Error(data.detail || data.message || `HTTP ${res.status}`);
+    }
+
+    quizState.activeQuiz = null;
+    quizState.lastAttemptResult = data;
+    quizState.reviewFilter = "all";
+    quizState.view = "results";
+    await fetchAllQuizzes();
+    renderQuizzesWorkspace();
+  } catch (err) {
+    console.error("submitActiveQuiz error:", err);
+    quizState.errorMsg = err.message || "Could not submit quiz.";
+    renderQuizzesWorkspace();
+  } finally {
+    quizState.submitting = false;
+  }
+}
+
+function renderQuizResultsView(panel) {
+  try {
+    const res = quizState.lastAttemptResult;
+    if (!res || !Array.isArray(res.results)) {
+      quizState.view = "setup";
+      renderQuizzesWorkspace();
+      return;
+    }
+
+    const filter = quizState.reviewFilter || "all";
+    const filtered = res.results.filter((r) => {
+      if (filter === "correct") return r.is_correct;
+      if (filter === "unanswered") return r.selected_index === null || r.selected_index === undefined;
+      if (filter === "wrong") return !r.is_correct && r.selected_index !== null && r.selected_index !== undefined;
+      return true;
+    });
+
+    const letters = ["A", "B", "C", "D"];
+
+    panel.innerHTML = `
+      <div class="quiz-results-summary">
+        <div>
+          <div style="font-size:12px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.04em;">Quiz Results${res.timed_out ? " · Timed Out" : ""}</div>
+          <h3 style="margin:4px 0 8px 0;">${escapeHtml(res.quiz_title || "Quiz")}</h3>
+          <div class="quiz-stats-pills">
+            <span class="quiz-scope-badge" style="color:#16a34a;">✓ Correct: ${res.correct_count}</span>
+            <span class="quiz-scope-badge" style="color:#dc2626;">✕ Incorrect: ${res.wrong_count}</span>
+            <span class="quiz-scope-badge" style="color:#d97706;">○ Unanswered: ${res.unanswered_count}</span>
+            <span class="quiz-scope-badge">⏱ Time: ${formatQuizSeconds(res.time_taken_seconds)}</span>
+          </div>
+        </div>
+        <div class="quiz-score-big">${res.score} / ${res.total_questions} <span>(${Math.round(res.percentage)}%)</span></div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin:14px 0;">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          ${[
+            { k: "all", l: `All (${res.results.length})` },
+            { k: "wrong", l: `Incorrect (${res.wrong_count})` },
+            { k: "unanswered", l: `Unanswered (${res.unanswered_count})` },
+            { k: "correct", l: `Correct (${res.correct_count})` },
+          ]
+            .map(
+              (f) =>
+                `<button type="button" class="${filter === f.k ? "btn-rev-primary" : "btn-rev-secondary"} btn-filter-review" data-filter="${f.k}" style="font-size:12px;padding:5px 10px;">${f.l}</button>`
+            )
+            .join("")}
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" id="btnRetakeQuiz" class="btn-rev-primary">↻ Retake Quiz</button>
+          <button type="button" id="btnViewAllAttempts" class="btn-rev-secondary">View Attempts</button>
+          <button type="button" id="btnBackToQuizzes" class="btn-rev-secondary">Back to Quizzes</button>
+        </div>
+      </div>
+
+      <div class="quiz-review-list">
+        ${
+          filtered.length === 0
+            ? `<div class="sidebar-empty" style="text-align:left;">No questions match this filter.</div>`
+            : filtered
+                .map((item, idx) => {
+                  const isUnanswered = item.selected_index === null || item.selected_index === undefined;
+                  const cardCls = item.is_correct ? "rev-correct" : isUnanswered ? "rev-unanswered" : "rev-wrong";
+                  return `
+                    <div class="quiz-review-card ${cardCls}">
+                      <div class="quiz-question-top">
+                        <span>Question ${idx + 1} ${item.is_correct ? "· Correct" : isUnanswered ? "· Unanswered" : "· Incorrect"}</span>
+                        ${item.topic ? `<span class="quiz-scope-badge">${escapeHtml(item.topic)}</span>` : ""}
+                      </div>
+                      <div class="quiz-question-text">${escapeHtml(item.question)}</div>
+                      <div class="quiz-options-list">
+                        ${(item.options || [])
+                          .map((optText, oIdx) => {
+                            const isCorrectOpt = oIdx === item.correct_index;
+                            const isUserOpt = oIdx === item.selected_index;
+                            let optCls = "";
+                            let tag = "";
+                            if (isCorrectOpt) {
+                              optCls = "opt-correct";
+                              tag = isUserOpt ? "Your answer · Correct" : "Correct answer";
+                            } else if (isUserOpt) {
+                              optCls = "opt-wrong";
+                              tag = "Your answer";
+                            }
+                            return `
+                              <div class="quiz-review-opt ${optCls}">
+                                <span class="quiz-option-letter">${letters[oIdx] || oIdx + 1}</span>
+                                <span style="flex:1;">${escapeHtml(optText)}</span>
+                                ${tag ? `<span style="font-size:11px;font-weight:600;">${escapeHtml(tag)}</span>` : ""}
+                              </div>
+                            `;
+                          })
+                          .join("")}
+                      </div>
+                      ${item.explanation ? `<div class="quiz-explanation-box"><strong>Explanation:</strong> ${escapeHtml(item.explanation)}</div>` : ""}
+                      ${item.source_excerpt ? `<div class="quiz-source-excerpt">Source: "${escapeHtml(item.source_excerpt)}"</div>` : ""}
+                    </div>
+                  `;
+                })
+                .join("")
+        }
+      </div>
+    `;
+
+    panel.querySelectorAll(".btn-filter-review").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        quizState.reviewFilter = btn.getAttribute("data-filter") || "all";
+        renderQuizzesWorkspace();
+      });
+    });
+
+    const retakeBtn = panel.querySelector("#btnRetakeQuiz");
+    if (retakeBtn) retakeBtn.addEventListener("click", () => startQuizById(res.quiz_id));
+
+    const attemptsBtn = panel.querySelector("#btnViewAllAttempts");
+    if (attemptsBtn) attemptsBtn.addEventListener("click", () => openQuizAttempts(res.quiz_id, res.quiz_title || "Quiz"));
+
+    const backBtn = panel.querySelector("#btnBackToQuizzes");
+    if (backBtn) {
+      backBtn.addEventListener("click", () => {
+        quizState.view = "setup";
+        quizState.subTab = "saved";
+        renderQuizzesWorkspace();
+      });
+    }
+  } catch (err) {
+    console.error("renderQuizResultsView error:", err);
+  }
+}
+
+async function viewAttemptDetail(quizId, attemptId) {
+  try {
+    const res = await fetch(`${API_BASE}/quizzes/${quizId}/attempts/${attemptId}`);
+    const data = await res.json();
+    if (!res.ok || data.status === "error") {
+      throw new Error(data.detail || data.message || `HTTP ${res.status}`);
+    }
+    quizState.lastAttemptResult = data;
+    quizState.reviewFilter = "all";
+    quizState.view = "results";
+    renderQuizzesWorkspace();
+  } catch (err) {
+    console.error("viewAttemptDetail error:", err);
+    quizState.errorMsg = err.message || "Could not load attempt.";
+    renderQuizzesWorkspace();
+  }
+}
+
+async function openQuizAttempts(quizId, quizTitle) {
+  try {
+    const res = await fetch(`${API_BASE}/quizzes/${quizId}/attempts`);
+    const data = await res.json();
+    if (!res.ok || data.status === "error") {
+      throw new Error(data.detail || data.message || `HTTP ${res.status}`);
+    }
+    quizState.attemptsQuizId = quizId;
+    quizState.attemptsQuizTitle = quizTitle;
+    quizState.attemptsList = Array.isArray(data.attempts) ? data.attempts : [];
+    quizState.view = "attempts";
+    renderQuizzesWorkspace();
+  } catch (err) {
+    console.error("openQuizAttempts error:", err);
+  }
+}
+
+function renderQuizAttemptsView(panel) {
+  try {
+    const list = quizState.attemptsList || [];
+    panel.innerHTML = `
+      <div class="quiz-setup-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;">
+          <h3 style="margin:0;font-size:16px;">Attempt History: ${escapeHtml(quizState.attemptsQuizTitle)}</h3>
+          <button type="button" id="btnBackFromAttempts" class="btn-rev-secondary">← Back to Quizzes</button>
+        </div>
+        ${
+          list.length === 0
+            ? `<div class="sidebar-empty" style="text-align:left;">No attempts recorded yet.</div>`
+            : `<div class="quiz-saved-list">
+                ${list
+                  .map(
+                    (a, idx) => `
+                  <div class="quiz-saved-item">
+                    <div class="quiz-saved-info">
+                      <div class="quiz-saved-title">Attempt #${list.length - idx} · ${a.score}/${a.total_questions} (${Math.round(a.percentage)}%)</div>
+                      <div class="quiz-saved-meta">⏱ ${formatQuizSeconds(a.time_taken_seconds)}${a.timed_out ? " · Timed Out" : ""} · ${escapeHtml(a.submitted_at || "")}</div>
+                    </div>
+                    <div class="quiz-saved-actions">
+                      <button type="button" class="btn-rev-secondary btn-open-attempt" data-attempt-id="${a.id}">Review</button>
+                    </div>
+                  </div>
+                `
+                  )
+                  .join("")}
+              </div>`
+        }
+      </div>
+    `;
+
+    const backBtn = panel.querySelector("#btnBackFromAttempts");
+    if (backBtn) {
+      backBtn.addEventListener("click", () => {
+        quizState.view = "setup";
+        quizState.subTab = "saved";
+        renderQuizzesWorkspace();
+      });
+    }
+
+    panel.querySelectorAll(".btn-open-attempt").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const aId = Number(btn.getAttribute("data-attempt-id"));
+        if (aId && quizState.attemptsQuizId) viewAttemptDetail(quizState.attemptsQuizId, aId);
+      });
+    });
+  } catch (err) {
+    console.error("renderQuizAttemptsView error:", err);
+  }
+}
+
+async function deleteQuizById(quizId) {
+  try {
+    if (!confirm("Delete this quiz and its attempt history?")) return;
+    const res = await fetch(`${API_BASE}/quizzes/${quizId}`, { method: "DELETE" });
+    const data = await res.json();
+    if (!res.ok || data.status === "error") {
+      throw new Error(data.detail || data.message || `HTTP ${res.status}`);
+    }
+    await fetchAllQuizzes();
+    renderQuizzesWorkspace();
+  } catch (err) {
+    console.error("deleteQuizById error:", err);
+    quizState.errorMsg = err.message || "Could not delete quiz.";
+    renderQuizzesWorkspace();
+  }
+}
+
+// Scoped keyboard shortcuts for Active Quiz Runner (1-4 / A-D, ArrowLeft / ArrowRight)
+document.addEventListener("keydown", (e) => {
+  try {
+    const activeEl = document.activeElement;
+    if (
+      activeEl &&
+      (activeEl.tagName === "INPUT" ||
+        activeEl.tagName === "TEXTAREA" ||
+        activeEl.tagName === "SELECT" ||
+        activeEl.isContentEditable)
+    ) {
+      return;
+    }
+    if (!quizzesWorkspaceView || quizzesWorkspaceView.classList.contains("hidden")) return;
+    if (!isQuizRunnerActive()) return;
+
+    const quiz = quizState.activeQuiz;
+    const q = quiz.questions[quizState.currentIdx];
+    if (!q) return;
+
+    const keyLower = String(e.key || "").toLowerCase();
+    const keyMap = { "1": 0, a: 0, "2": 1, b: 1, "3": 2, c: 2, "4": 3, d: 3 };
+    if (Object.prototype.hasOwnProperty.call(keyMap, keyLower)) {
+      const optIdx = keyMap[keyLower];
+      if (q.options && optIdx < q.options.length) {
+        e.preventDefault();
+        quizState.answers[String(q.id)] = optIdx;
+        renderQuizzesWorkspace();
+      }
+    } else if (e.key === "ArrowLeft" && quizState.currentIdx > 0) {
+      e.preventDefault();
+      quizState.currentIdx -= 1;
+      renderQuizzesWorkspace();
+    } else if (e.key === "ArrowRight" && quizState.currentIdx < quiz.questions.length - 1) {
+      e.preventDefault();
+      quizState.currentIdx += 1;
+      renderQuizzesWorkspace();
+    }
+  } catch (err) {
+    console.error("Quiz keydown handler error:", err);
+  }
+});
+
+// =========================================================================
+// SAMPLE PAPERS WORKSPACE
+// =========================================================================
+
+const samplePaperState = {
+  subTab: "generate", // "generate" | "saved"
+  view: "setup", // "setup" | "viewer"
+  sourceChoice: "pyq", // "pyq" | "upload_notes" | "saved_notes"
+  attachNotesWithPyq: false,
+  pyqFiles: [],
+  notesFiles: [],
+  selectedNoteIds: new Set(),
+  noteSearch: "",
+  title: "",
+  subject: "",
+  examPattern: "auto_pyq",
+  totalMarks: 50,
+  durationMinutes: 90,
+  includeAnswerKey: true,
+  generating: false,
+  errorMsg: "",
+  savedPapers: [],
+  loadingList: false,
+  activePaper: null,
+  showAnswerKey: false,
+  isExpandingAnswerKey: false,
+  expandingActionSource: "",
+};
+
+async function openSamplePapersWorkspace(opts = {}) {
+  try {
+    if (!confirmLeaveActiveQuiz()) return;
+
+    if (opts.subTab) samplePaperState.subTab = opts.subTab;
+    samplePaperState.view = "setup";
+    samplePaperState.errorMsg = "";
+
+    if (extractorView) extractorView.classList.add("hidden");
+    if (savedNoteView) savedNoteView.classList.add("hidden");
+    if (quizzesWorkspaceView) quizzesWorkspaceView.classList.add("hidden");
+    if (samplePapersWorkspaceView) samplePapersWorkspaceView.classList.remove("hidden");
+
+    activeSidebarNoteId = null;
+    if (explorerTree) {
+      explorerTree.querySelectorAll(".explorer-note-row").forEach((el) => el.classList.remove("active"));
+    }
+    clearPracticeSidebarActive();
+    if (sidebarNavSamplePapers) sidebarNavSamplePapers.classList.add("active");
+
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    renderSamplePapersWorkspace();
+    await fetchAllSamplePapers();
+    renderSamplePapersWorkspace();
+  } catch (err) {
+    console.error("openSamplePapersWorkspace error:", err);
+  }
+}
+
+if (sidebarNavSamplePapers) {
+  sidebarNavSamplePapers.addEventListener("click", () => openSamplePapersWorkspace());
+  sidebarNavSamplePapers.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      openSamplePapersWorkspace();
+    }
+  });
+}
+
+async function fetchAllSamplePapers() {
+  try {
+    samplePaperState.loadingList = true;
+    const res = await fetch(`${API_BASE}/sample-papers`);
+    const data = await res.json();
+    if (!res.ok || data.status === "error") {
+      throw new Error(data.detail || data.message || `HTTP ${res.status}`);
+    }
+    samplePaperState.savedPapers = Array.isArray(data.sample_papers) ? data.sample_papers : [];
+    if (sidebarPapersCount) {
+      sidebarPapersCount.textContent = String(samplePaperState.savedPapers.length);
+      sidebarPapersCount.classList.toggle("hidden", samplePaperState.savedPapers.length === 0);
+    }
+  } catch (err) {
+    console.error("fetchAllSamplePapers error:", err);
+    samplePaperState.errorMsg = err.message || "Could not load sample papers.";
+  } finally {
+    samplePaperState.loadingList = false;
+  }
+}
+
+function formatFileSizeShort(bytes) {
+  const b = Number(bytes) || 0;
+  if (b < 1024) return `${b} B`;
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+  return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function renderSamplePapersWorkspace() {
+  try {
+    if (!samplePapersWorkspaceView) return;
+    if (samplePaperState.view === "viewer" && samplePaperState.activePaper) {
+      renderSamplePaperViewer(samplePapersWorkspaceView);
+      return;
+    }
+
+    const totalSaved = samplePaperState.savedPapers.length;
+    const errHtml = samplePaperState.errorMsg
+      ? `<div class="rev-notice-banner" style="background:#fef2f2;border-color:#fecaca;color:#b91c1c;">⚠️ ${escapeHtml(samplePaperState.errorMsg)}</div>`
+      : "";
+
+    let bodyHtml = "";
+    if (samplePaperState.subTab === "generate") {
+      const sc = samplePaperState.sourceChoice;
+      const pyqChipsHtml = samplePaperState.pyqFiles
+        .map(
+          (f, idx) =>
+            `<span class="sp-file-chip">${escapeHtml(f.name)} (${formatFileSizeShort(f.size)}) <button type="button" class="sp-file-chip-remove sp-rm-pyq" data-idx="${idx}" title="Remove">×</button></span>`
+        )
+        .join("");
+      const notesChipsHtml = samplePaperState.notesFiles
+        .map(
+          (f, idx) =>
+            `<span class="sp-file-chip">${escapeHtml(f.name)} (${formatFileSizeShort(f.size)}) <button type="button" class="sp-file-chip-remove sp-rm-notes" data-idx="${idx}" title="Remove">×</button></span>`
+        )
+        .join("");
+
+      let sourceInputHtml = "";
+      if (sc === "pyq") {
+        sourceInputHtml = `
+          <div>
+            <div class="sp-dropzone" id="spPyqDropzone">
+              <input type="file" id="spPyqInput" class="hidden-file-input" accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.md,.docx" multiple />
+              <div style="font-weight:600;margin-bottom:4px;">Drop Previous Year Question Paper (PYQ) files here or browse</div>
+              <div style="font-size:12px;color:var(--text-muted);">Supports PDF, PNG, JPG, WEBP, TXT, DOCX (max 20 MB per file)</div>
+            </div>
+            ${pyqChipsHtml ? `<div class="sp-file-chips">${pyqChipsHtml}</div>` : ""}
+            <div style="margin-top:12px;">
+              <label style="display:inline-flex;align-items:center;gap:8px;font-size:13px;font-weight:600;cursor:pointer;">
+                <input type="checkbox" id="spAttachNotesToggle" ${samplePaperState.attachNotesWithPyq ? "checked" : ""} />
+                + Also attach notes for syllabus grounding
+              </label>
+            </div>
+            ${
+              samplePaperState.attachNotesWithPyq
+                ? `<div style="margin-top:10px;display:flex;flex-direction:column;gap:10px;">
+                    <div class="sp-dropzone" id="spNotesDropzone">
+                      <input type="file" id="spNotesInput" class="hidden-file-input" accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.md,.docx" multiple />
+                      <div style="font-weight:600;margin-bottom:4px;">Optional: Upload syllabus/notes files</div>
+                      <div style="font-size:12px;color:var(--text-muted);">Files uploaded here are used only for this paper and are not added to your sidebar notes</div>
+                    </div>
+                    ${notesChipsHtml ? `<div class="sp-file-chips">${notesChipsHtml}</div>` : ""}
+                    ${renderGroupedNotePickerHtml("spNotePicker", samplePaperState.selectedNoteIds, samplePaperState.noteSearch)}
+                  </div>`
+                : ""
+            }
+          </div>
+        `;
+      } else if (sc === "upload_notes") {
+        sourceInputHtml = `
+          <div>
+            <div class="sp-dropzone" id="spNotesDropzone">
+              <input type="file" id="spNotesInput" class="hidden-file-input" accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.md,.docx" multiple />
+              <div style="font-weight:600;margin-bottom:4px;">Drop syllabus or study notes files here or browse</div>
+              <div style="font-size:12px;color:var(--text-muted);">Supports PDF, PNG, JPG, WEBP, TXT, DOCX (not saved into sidebar notes)</div>
+            </div>
+            ${notesChipsHtml ? `<div class="sp-file-chips">${notesChipsHtml}</div>` : ""}
+          </div>
+        `;
+      } else {
+        sourceInputHtml = renderGroupedNotePickerHtml("spNotePicker", samplePaperState.selectedNoteIds, samplePaperState.noteSearch);
+      }
+
+      bodyHtml = `
+        <div class="quiz-setup-card">
+          <div style="margin-bottom:12px;">
+            <label style="display:block;font-size:12px;font-weight:600;color:var(--text-muted);margin-bottom:8px;">Source Mode</label>
+            <div class="sp-source-pills">
+              <button type="button" class="sp-source-pill ${sc === "pyq" ? "active" : ""}" data-sp-source="pyq">Upload PYQ</button>
+              <button type="button" class="sp-source-pill ${sc === "upload_notes" ? "active" : ""}" data-sp-source="upload_notes">Upload Notes</button>
+              <button type="button" class="sp-source-pill ${sc === "saved_notes" ? "active" : ""}" data-sp-source="saved_notes">Saved Notes</button>
+            </div>
+          </div>
+
+          ${sourceInputHtml}
+
+          <div class="quiz-controls-grid" style="margin-top:14px;">
+            <div class="quiz-field">
+              <label for="spTitleInput">Paper Title (Optional)</label>
+              <input type="text" id="spTitleInput" placeholder="e.g., Mid-Term Practice Paper" value="${escapeHtml(samplePaperState.title)}" />
+            </div>
+            <div class="quiz-field">
+              <label for="spSubjectInput">Subject (Optional)</label>
+              <input type="text" id="spSubjectInput" placeholder="e.g., Operating Systems" value="${escapeHtml(samplePaperState.subject)}" />
+            </div>
+            <div class="quiz-field">
+              <label for="spPatternSelect">Exam Pattern</label>
+              <select id="spPatternSelect">
+                ${sc === "pyq" ? `<option value="auto_pyq" ${samplePaperState.examPattern === "auto_pyq" ? "selected" : ""}>Auto from PYQ</option>` : ""}
+                <option value="university_standard" ${samplePaperState.examPattern === "university_standard" ? "selected" : ""}>University Standard (2M / 5M / 10M)</option>
+                <option value="mixed_objective_subjective" ${samplePaperState.examPattern === "mixed_objective_subjective" ? "selected" : ""}>Mixed (MCQ + Short + Long)</option>
+              </select>
+            </div>
+            <div class="quiz-field">
+              <label for="spMarksInput">Total Marks</label>
+              <div style="display:flex;gap:6px;align-items:center;">
+                <input type="number" id="spMarksInput" min="10" max="200" value="${samplePaperState.totalMarks}" />
+                <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                  ${[20, 30, 50, 70, 100]
+                    .map(
+                      (m) =>
+                        `<button type="button" class="btn-rev-secondary sp-mark-preset" data-marks="${m}" style="font-size:11px;padding:4px 7px;">${m}</button>`
+                    )
+                    .join("")}
+                </div>
+              </div>
+            </div>
+            <div class="quiz-field">
+              <label for="spDurationSelect">Duration</label>
+              <select id="spDurationSelect">
+                ${[45, 60, 90, 120, 180]
+                  .map((d) => `<option value="${d}" ${samplePaperState.durationMinutes === d ? "selected" : ""}>${d} min</option>`)
+                  .join("")}
+              </select>
+            </div>
+          </div>
+
+          <div style="margin-top:12px;">
+            <label style="display:inline-flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;">
+              <input type="checkbox" id="spIncludeAkCheckbox" ${samplePaperState.includeAnswerKey ? "checked" : ""} />
+              Generate Model Answer Key
+            </label>
+          </div>
+
+          <div style="margin-top:14px;display:flex;gap:10px;align-items:center;">
+            <button type="button" id="btnGenerateSamplePaper" class="btn-rev-primary" ${samplePaperState.generating ? "disabled" : ""}>
+              ${samplePaperState.generating ? "⏳ Analyzing source and building paper..." : "✨ Generate Sample Paper"}
+            </button>
+          </div>
+        </div>
+      `;
+    } else {
+      const modeLabels = {
+        pyq: "PYQ",
+        pyq_and_notes: "PYQ + Notes",
+        upload_notes: "Uploaded Notes",
+        saved_notes: "Saved Notes",
+      };
+      bodyHtml = samplePaperState.loadingList
+        ? `<div class="loading">Loading saved sample papers...</div>`
+        : totalSaved === 0
+        ? `<div class="rev-empty-card"><p>No saved sample papers yet. Switch to "Generate Paper" to create one.</p></div>`
+        : `<div class="quiz-saved-list">
+            ${samplePaperState.savedPapers
+              .map(
+                (p) => `
+              <div class="quiz-saved-item">
+                <div class="quiz-saved-info">
+                  <div class="quiz-saved-title">${escapeHtml(p.title)}</div>
+                  <div class="quiz-saved-meta">
+                    <span class="quiz-scope-badge">${escapeHtml(modeLabels[p.source_mode] || p.source_mode)}</span>
+                    ${p.subject ? ` · ${escapeHtml(p.subject)}` : ""} · ${p.total_marks} Marks · ${p.duration_minutes} min · ${escapeHtml((p.created_at || "").slice(0, 10))}
+                  </div>
+                </div>
+                <div class="quiz-saved-actions">
+                  <button type="button" class="btn-rev-primary btn-open-paper" data-paper-id="${p.id}">Open</button>
+                  <button type="button" class="btn-rev-secondary btn-delete-paper" data-paper-id="${p.id}" title="Delete Paper">🗑️</button>
+                </div>
+              </div>
+            `
+              )
+              .join("")}
+          </div>`;
+    }
+
+    samplePapersWorkspaceView.innerHTML = `
+      <div class="practice-workspace-header">
+        <div>
+          <h2 class="practice-workspace-title">Sample Papers</h2>
+          <p class="practice-workspace-subtitle">Build exam-pattern practice papers from PYQs, uploaded files, or your saved notes.</p>
+        </div>
+        <div class="practice-subtabs" role="tablist">
+          <button type="button" class="practice-subtab-btn ${samplePaperState.subTab === "generate" ? "active" : ""}" data-sp-tab="generate">Generate Paper</button>
+          <button type="button" class="practice-subtab-btn ${samplePaperState.subTab === "saved" ? "active" : ""}" data-sp-tab="saved">Saved Papers (${totalSaved})</button>
+        </div>
+      </div>
+      ${errHtml}
+      ${bodyHtml}
+    `;
+
+    samplePapersWorkspaceView.querySelectorAll("[data-sp-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        samplePaperState.subTab = btn.getAttribute("data-sp-tab") || "generate";
+        samplePaperState.errorMsg = "";
+        renderSamplePapersWorkspace();
+      });
+    });
+
+    samplePapersWorkspaceView.querySelectorAll("[data-sp-source]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextSrc = btn.getAttribute("data-sp-source") || "pyq";
+        samplePaperState.sourceChoice = nextSrc;
+        samplePaperState.errorMsg = "";
+        if (nextSrc !== "pyq" && samplePaperState.examPattern === "auto_pyq") {
+          samplePaperState.examPattern = "university_standard";
+        } else if (nextSrc === "pyq") {
+          samplePaperState.examPattern = "auto_pyq";
+        }
+        renderSamplePapersWorkspace();
+      });
+    });
+
+    const attachToggle = samplePapersWorkspaceView.querySelector("#spAttachNotesToggle");
+    if (attachToggle) {
+      attachToggle.addEventListener("change", () => {
+        samplePaperState.attachNotesWithPyq = attachToggle.checked;
+        renderSamplePapersWorkspace();
+      });
+    }
+
+    const bindDropzone = (dzId, inputId, targetArr) => {
+      const dz = samplePapersWorkspaceView.querySelector(dzId);
+      const inp = samplePapersWorkspaceView.querySelector(inputId);
+      if (!dz || !inp) return;
+      dz.addEventListener("click", () => inp.click());
+      dz.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        dz.classList.add("drag-over");
+      });
+      dz.addEventListener("dragleave", () => dz.classList.remove("drag-over"));
+      dz.addEventListener("drop", (e) => {
+        e.preventDefault();
+        dz.classList.remove("drag-over");
+        if (e.dataTransfer && e.dataTransfer.files) {
+          Array.from(e.dataTransfer.files).forEach((f) => targetArr.push(f));
+          renderSamplePapersWorkspace();
+        }
+      });
+      inp.addEventListener("change", () => {
+        if (inp.files) {
+          Array.from(inp.files).forEach((f) => targetArr.push(f));
+          renderSamplePapersWorkspace();
+        }
+      });
+    };
+    bindDropzone("#spPyqDropzone", "#spPyqInput", samplePaperState.pyqFiles);
+    bindDropzone("#spNotesDropzone", "#spNotesInput", samplePaperState.notesFiles);
+
+    samplePapersWorkspaceView.querySelectorAll(".sp-rm-pyq").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.getAttribute("data-idx"));
+        samplePaperState.pyqFiles.splice(idx, 1);
+        renderSamplePapersWorkspace();
+      });
+    });
+    samplePapersWorkspaceView.querySelectorAll(".sp-rm-notes").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.getAttribute("data-idx"));
+        samplePaperState.notesFiles.splice(idx, 1);
+        renderSamplePapersWorkspace();
+      });
+    });
+
+    const spPicker = samplePapersWorkspaceView.querySelector("#spNotePicker");
+    if (spPicker) {
+      bindGroupedNotePickerEvents(
+        spPicker,
+        samplePaperState.selectedNoteIds,
+        () => renderSamplePapersWorkspace(),
+        (val) => {
+          samplePaperState.noteSearch = val;
+          renderSamplePapersWorkspace();
+          const newInput = samplePapersWorkspaceView.querySelector(".note-picker-search");
+          if (newInput) {
+            newInput.focus();
+            newInput.setSelectionRange(val.length, val.length);
+          }
+        }
+      );
+    }
+
+    const tIn = samplePapersWorkspaceView.querySelector("#spTitleInput");
+    const sIn = samplePapersWorkspaceView.querySelector("#spSubjectInput");
+    const pSel = samplePapersWorkspaceView.querySelector("#spPatternSelect");
+    const mIn = samplePapersWorkspaceView.querySelector("#spMarksInput");
+    const dSel = samplePapersWorkspaceView.querySelector("#spDurationSelect");
+    const akCb = samplePapersWorkspaceView.querySelector("#spIncludeAkCheckbox");
+    if (tIn) tIn.addEventListener("input", () => { samplePaperState.title = tIn.value; });
+    if (sIn) sIn.addEventListener("input", () => { samplePaperState.subject = sIn.value; });
+    if (pSel) pSel.addEventListener("change", () => { samplePaperState.examPattern = pSel.value; });
+    if (mIn) mIn.addEventListener("change", () => { samplePaperState.totalMarks = Math.max(10, Math.min(200, Number(mIn.value) || 50)); });
+    if (dSel) dSel.addEventListener("change", () => { samplePaperState.durationMinutes = Number(dSel.value) || 90; });
+    if (akCb) akCb.addEventListener("change", () => { samplePaperState.includeAnswerKey = akCb.checked; });
+
+    samplePapersWorkspaceView.querySelectorAll(".sp-mark-preset").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        samplePaperState.totalMarks = Number(btn.getAttribute("data-marks")) || 50;
+        renderSamplePapersWorkspace();
+      });
+    });
+
+    const genBtn = samplePapersWorkspaceView.querySelector("#btnGenerateSamplePaper");
+    if (genBtn) genBtn.addEventListener("click", generateSamplePaperAction);
+
+    samplePapersWorkspaceView.querySelectorAll(".btn-open-paper").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const pid = Number(btn.getAttribute("data-paper-id"));
+        if (pid) openSamplePaperById(pid);
+      });
+    });
+    samplePapersWorkspaceView.querySelectorAll(".btn-delete-paper").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const pid = Number(btn.getAttribute("data-paper-id"));
+        if (pid) deleteSamplePaperById(pid);
+      });
+    });
+  } catch (err) {
+    console.error("renderSamplePapersWorkspace error:", err);
+  }
+}
+
+async function generateSamplePaperAction() {
+  try {
+    if (samplePaperState.generating) return;
+
+    const sc = samplePaperState.sourceChoice;
+    let backendMode = sc;
+    if (sc === "pyq") {
+      if (samplePaperState.pyqFiles.length === 0) {
+        samplePaperState.errorMsg = "Please upload at least one PYQ file.";
+        renderSamplePapersWorkspace();
+        return;
+      }
+      if (
+        samplePaperState.attachNotesWithPyq &&
+        (samplePaperState.notesFiles.length > 0 || samplePaperState.selectedNoteIds.size > 0)
+      ) {
+        backendMode = "pyq_and_notes";
+      }
+    } else if (sc === "upload_notes") {
+      if (samplePaperState.notesFiles.length === 0) {
+        samplePaperState.errorMsg = "Please upload at least one notes file.";
+        renderSamplePapersWorkspace();
+        return;
+      }
+    } else if (sc === "saved_notes") {
+      if (samplePaperState.selectedNoteIds.size === 0) {
+        samplePaperState.errorMsg = "Please select at least one saved note.";
+        renderSamplePapersWorkspace();
+        return;
+      }
+    }
+
+    samplePaperState.generating = true;
+    samplePaperState.errorMsg = "";
+    renderSamplePapersWorkspace();
+
+    const fd = new FormData();
+    fd.append("source_mode", backendMode);
+    fd.append("title", samplePaperState.title.trim());
+    fd.append("subject", samplePaperState.subject.trim());
+    fd.append("total_marks", String(samplePaperState.totalMarks));
+    fd.append("duration_minutes", String(samplePaperState.durationMinutes));
+    fd.append("exam_pattern", samplePaperState.examPattern);
+    fd.append("include_answer_key", samplePaperState.includeAnswerKey ? "true" : "false");
+    fd.append("note_ids_json", JSON.stringify(Array.from(samplePaperState.selectedNoteIds)));
+
+    samplePaperState.pyqFiles.forEach((f) => fd.append("pyq_files", f));
+    samplePaperState.notesFiles.forEach((f) => fd.append("notes_files", f));
+
+    const res = await fetch(`${API_BASE}/sample-papers/generate`, {
+      method: "POST",
+      body: fd,
+    });
+    const data = await res.json();
+    if (!res.ok || data.status === "error" || !data.sample_paper) {
+      throw new Error(data.detail || data.message || `HTTP ${res.status}`);
+    }
+
+    samplePaperState.generating = false;
+    samplePaperState.activePaper = data.sample_paper;
+    samplePaperState.showAnswerKey = false;
+    samplePaperState.view = "viewer";
+    await fetchAllSamplePapers();
+    renderSamplePapersWorkspace();
+  } catch (err) {
+    console.error("generateSamplePaperAction error:", err);
+    samplePaperState.generating = false;
+    samplePaperState.errorMsg = err.message || "Could not generate sample paper. Please try again.";
+    renderSamplePapersWorkspace();
+  }
+}
+
+async function openSamplePaperById(paperId) {
+  try {
+    samplePaperState.errorMsg = "";
+    const res = await fetch(`${API_BASE}/sample-papers/${paperId}`);
+    const data = await res.json();
+    if (!res.ok || data.status === "error" || !data.sample_paper) {
+      throw new Error(data.detail || data.message || `HTTP ${res.status}`);
+    }
+    samplePaperState.activePaper = data.sample_paper;
+    samplePaperState.showAnswerKey = false;
+    samplePaperState.view = "viewer";
+    renderSamplePapersWorkspace();
+  } catch (err) {
+    console.error("openSamplePaperById error:", err);
+    samplePaperState.errorMsg = err.message || "Could not open sample paper.";
+    renderSamplePapersWorkspace();
+  }
+}
+
+async function deleteSamplePaperById(paperId) {
+  try {
+    if (!confirm("Delete this saved sample paper?")) return;
+    const res = await fetch(`${API_BASE}/sample-papers/${paperId}`, { method: "DELETE" });
+    const data = await res.json();
+    if (!res.ok || data.status === "error") {
+      throw new Error(data.detail || data.message || `HTTP ${res.status}`);
+    }
+    if (samplePaperState.activePaper && Number(samplePaperState.activePaper.id) === Number(paperId)) {
+      samplePaperState.activePaper = null;
+      samplePaperState.view = "setup";
+    }
+    await fetchAllSamplePapers();
+    renderSamplePapersWorkspace();
+  } catch (err) {
+    console.error("deleteSamplePaperById error:", err);
+    samplePaperState.errorMsg = err.message || "Could not delete sample paper.";
+    renderSamplePapersWorkspace();
+  }
+}
+
+function normalizeQuestionNumber(val) {
+  return String(val || "")
+    .toLowerCase()
+    .replace(/^q(?:uestion)?\s*/i, "")
+    .replace(/[\s.:()\-]+/g, "")
+    .trim();
+}
+
+function findAnswerForQuestion(answerKey, sec, sIdx, q, globalIdx) {
+  try {
+    if (!Array.isArray(answerKey) || answerKey.length === 0) return null;
+    const secNameNorm = String((sec && sec.name) || "").trim().toLowerCase();
+    const qNoRaw = String((q && q.q_no) || "").trim().toLowerCase();
+    const qNoNorm = normalizeQuestionNumber(q && q.q_no);
+
+    // 1. Exact section + q_no match
+    let found = answerKey.find((ak) => {
+      const akSec = String(ak.section || "").trim().toLowerCase();
+      const akSecIdx = ak.section_index !== undefined && ak.section_index !== null ? Number(ak.section_index) : null;
+      const secMatches = (secNameNorm && akSec === secNameNorm) || (akSecIdx !== null && akSecIdx === sIdx);
+      return secMatches && (String(ak.q_no || "").trim().toLowerCase() === qNoRaw || (qNoNorm && normalizeQuestionNumber(ak.q_no) === qNoNorm));
+    });
+    if (found) return found;
+
+    // 2. Normalized q_no match across paper
+    found = answerKey.find(
+      (ak) => String(ak.q_no || "").trim().toLowerCase() === qNoRaw || (qNoNorm && normalizeQuestionNumber(ak.q_no) === qNoNorm)
+    );
+    if (found) return found;
+
+    // 3. Ordered index fallback
+    if (globalIdx >= 0 && globalIdx < answerKey.length) {
+      return answerKey[globalIdx];
+    }
+    return null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function formatModelAnswerHtml(rawText) {
+  try {
+    const text = String(rawText || "").replace(/\r\n/g, "\n").trim();
+    if (!text) return "";
+
+    // Extract fenced code blocks safely before escaping prose
+    const codePlaceholders = [];
+    const withPlaceholders = text.replace(/```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g, (_, _lang, code) => {
+      const idx = codePlaceholders.length;
+      codePlaceholders.push(`<pre><code>${escapeHtml(code.trimEnd())}</code></pre>`);
+      return `\n@@CODE_BLOCK_${idx}@@\n`;
+    });
+
+    const formatInline = (line) => {
+      let esc = escapeHtml(line);
+      esc = esc.replace(/`([^`]+)`/g, "<code>$1</code>");
+      esc = esc.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+      return esc;
+    };
+
+    const lines = withPlaceholders.split("\n");
+    const out = [];
+    let inUl = false;
+    let inOl = false;
+
+    const closeLists = () => {
+      if (inUl) { out.push("</ul>"); inUl = false; }
+      if (inOl) { out.push("</ol>"); inOl = false; }
+    };
+
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) {
+        closeLists();
+        continue;
+      }
+      const codeMatch = trimmed.match(/^@@CODE_BLOCK_(\d+)@@$/);
+      if (codeMatch) {
+        closeLists();
+        out.push(codePlaceholders[Number(codeMatch[1])] || "");
+        continue;
+      }
+      if (/^#{1,4}\s+/.test(trimmed)) {
+        closeLists();
+        out.push(`<h4>${formatInline(trimmed.replace(/^#{1,4}\s+/, ""))}</h4>`);
+        continue;
+      }
+      if (/^\*\*[^*]+\*\*:?$/.test(trimmed)) {
+        closeLists();
+        out.push(`<h4>${formatInline(trimmed.replace(/^\*\*|\*\*:?$/g, ""))}</h4>`);
+        continue;
+      }
+      if (/^[-*•]\s+/.test(trimmed)) {
+        if (inOl) { out.push("</ol>"); inOl = false; }
+        if (!inUl) { out.push("<ul>"); inUl = true; }
+        out.push(`<li>${formatInline(trimmed.replace(/^[-*•]\s+/, ""))}</li>`);
+        continue;
+      }
+      if (/^\d+[.)]\s+/.test(trimmed)) {
+        if (inUl) { out.push("</ul>"); inUl = false; }
+        if (!inOl) { out.push("<ol>"); inOl = true; }
+        out.push(`<li>${formatInline(trimmed.replace(/^\d+[.)]\s+/, ""))}</li>`);
+        continue;
+      }
+      closeLists();
+      out.push(`<p>${formatInline(trimmed)}</p>`);
+    }
+    closeLists();
+    return out.join("");
+  } catch (err) {
+    console.error("formatModelAnswerHtml error:", err);
+    return `<p>${escapeHtml(String(rawText || ""))}</p>`;
+  }
+}
+
+function buildInlineAnswerBlockHtml(labelText, marks, answerText, markingPoints, isOr = false) {
+  const depthClass = Number(marks || 1) <= 3 ? "sp-inline-answer-short" : "sp-inline-answer-long";
+  const orClass = isOr ? "sp-inline-or-answer" : "";
+  const ptsHtml =
+    Array.isArray(markingPoints) && markingPoints.length > 0
+      ? `<div class="sp-inline-marking-scheme">
+           <strong>Marking Scheme:</strong>
+           <ul>${markingPoints.map((pt) => `<li>${escapeHtml(pt)}</li>`).join("")}</ul>
+         </div>`
+      : "";
+  return `
+    <div class="sp-inline-answer ${depthClass} ${orClass}">
+      <div class="sp-inline-answer-header">
+        <span class="sp-inline-answer-badge">${escapeHtml(labelText)}</span>
+        <span class="sp-inline-answer-marks">${marks} ${Number(marks) === 1 ? "Mark" : "Marks"}</span>
+      </div>
+      <div class="sp-inline-answer-body">${formatModelAnswerHtml(answerText)}</div>
+      ${ptsHtml}
+    </div>
+  `;
+}
+
+function needsDetailedAnswerExpansion(paper, answerKey) {
+  try {
+    const sections = paper && Array.isArray(paper.sections) ? paper.sections : [];
+    const totalQuestions = sections.reduce(
+      (sum, s) => sum + (Array.isArray(s && s.questions) ? s.questions.length : 0),
+      0
+    );
+    if (totalQuestions === 0) return false;
+    if (!Array.isArray(answerKey) || answerKey.length === 0) return true;
+
+    const countWords = (txt) =>
+      String(txt || "")
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean).length;
+
+    let globalQIdx = 0;
+    for (let sIdx = 0; sIdx < sections.length; sIdx += 1) {
+      const sec = sections[sIdx];
+      const qs = Array.isArray(sec && sec.questions) ? sec.questions : [];
+      for (let qIdx = 0; qIdx < qs.length; qIdx += 1) {
+        const q = qs[qIdx];
+        const ak = findAnswerForQuestion(answerKey, sec, sIdx, q, globalQIdx);
+        globalQIdx += 1;
+
+        if (!ak || !String(ak.answer || "").trim()) {
+          return true;
+        }
+
+        const marks = Number(q.marks || 1);
+        const wc = countWords(ak.answer);
+        if (marks >= 7 && wc < 100) return true;
+        if (marks >= 4 && wc < 45) return true;
+
+        if (q.or_choice && String(q.or_choice.text || "").trim()) {
+          if (!ak.or_answer || !String(ak.or_answer.answer || "").trim()) {
+            return true;
+          }
+          const orWc = countWords(ak.or_answer.answer);
+          if (marks >= 7 && orWc < 100) return true;
+          if (marks >= 4 && orWc < 45) return true;
+        }
+      }
+    }
+    return false;
+  } catch (err) {
+    console.error("needsDetailedAnswerExpansion error:", err);
+    return false;
+  }
+}
+
+async function ensureDetailedAnswerKeyReady(rec, actionSource = "toggle") {
+  try {
+    if (!rec || !rec.id) return false;
+    if (!needsDetailedAnswerExpansion(rec.paper, rec.answer_key)) {
+      return true;
+    }
+    if (samplePaperState.isExpandingAnswerKey) {
+      return false;
+    }
+
+    samplePaperState.isExpandingAnswerKey = true;
+    samplePaperState.expandingActionSource = actionSource;
+    samplePaperState.errorMsg = "";
+    renderSamplePaperViewer(samplePapersWorkspaceView);
+
+    const res = await fetch(`${API_BASE}/sample-papers/${rec.id}/expand-answer-key`, {
+      method: "POST",
+    });
+    const data = await res.json();
+    if (!res.ok || data.status === "error") {
+      throw new Error(data.detail || data.message || `HTTP ${res.status}`);
+    }
+
+    if (samplePaperState.activePaper && Number(samplePaperState.activePaper.id) === Number(rec.id)) {
+      samplePaperState.activePaper.answer_key = Array.isArray(data.answer_key) ? data.answer_key : [];
+      samplePaperState.activePaper.include_answer_key = true;
+    }
+    return true;
+  } catch (err) {
+    console.error("ensureDetailedAnswerKeyReady error:", err);
+    if (typeof showToast === "function") {
+      showToast("Could not expand legacy answers right now. Showing saved key.", "error");
+    }
+    return false;
+  } finally {
+    samplePaperState.isExpandingAnswerKey = false;
+    samplePaperState.expandingActionSource = "";
+  }
+}
+
+function renderSamplePaperViewer(panel) {
+  try {
+    const rec = samplePaperState.activePaper;
+    if (!rec || !rec.paper) {
+      samplePaperState.view = "setup";
+      renderSamplePapersWorkspace();
+      return;
+    }
+
+    const paper = rec.paper;
+    const header = paper.header || {};
+    const sections = Array.isArray(paper.sections) ? paper.sections : [];
+    const answerKey = Array.isArray(rec.answer_key) ? rec.answer_key : [];
+    const letters = ["A", "B", "C", "D"];
+    const errHtml = samplePaperState.errorMsg
+      ? `<div class="rev-notice-banner" style="background:#fef2f2;border-color:#fecaca;color:#b91c1c;">⚠️ ${escapeHtml(samplePaperState.errorMsg)}</div>`
+      : "";
+
+    let globalQIdx = 0;
+    const sectionsHtml = sections
+      .map((sec, sIdx) => {
+        const qsHtml = (sec.questions || [])
+          .map((q) => {
+            const matchedAk = findAnswerForQuestion(answerKey, sec, sIdx, q, globalQIdx);
+            globalQIdx += 1;
+
+            const optsHtml =
+              q.type === "mcq" && Array.isArray(q.options) && q.options.length > 0
+                ? `<div class="sp-mcq-grid">${q.options
+                    .map((o, idx) => `<div><strong>${letters[idx] || idx + 1}.</strong> ${escapeHtml(o)}</div>`)
+                    .join("")}</div>`
+                : "";
+
+            const mainInlineAkHtml =
+              samplePaperState.showAnswerKey && matchedAk && (matchedAk.answer || (matchedAk.marking_points && matchedAk.marking_points.length))
+                ? buildInlineAnswerBlockHtml(
+                    `Answer (${q.q_no})`,
+                    q.marks,
+                    matchedAk.answer,
+                    matchedAk.marking_points,
+                    false
+                  )
+                : "";
+
+            const orInlineAkHtml =
+              samplePaperState.showAnswerKey && matchedAk && matchedAk.or_answer && matchedAk.or_answer.answer
+                ? buildInlineAnswerBlockHtml(
+                    `Answer (${q.q_no} — OR)`,
+                    q.marks,
+                    matchedAk.or_answer.answer,
+                    matchedAk.or_answer.marking_points,
+                    true
+                  )
+                : "";
+
+            const orHtml =
+              q.or_choice && q.or_choice.text
+                ? `<div class="sp-or-divider">— OR —</div>
+                   <div style="margin-left:22px;">${escapeHtml(q.or_choice.text)}</div>
+                   ${
+                     Array.isArray(q.or_choice.options) && q.or_choice.options.length > 0
+                       ? `<div class="sp-mcq-grid">${q.or_choice.options
+                           .map((o, idx) => `<div><strong>${letters[idx] || idx + 1}.</strong> ${escapeHtml(o)}</div>`)
+                           .join("")}</div>`
+                       : ""
+                   }
+                   ${orInlineAkHtml}`
+                : "";
+
+            return `
+              <div class="sp-question-item">
+                <div class="sp-question-row">
+                  <div><strong>${escapeHtml(q.q_no)}.</strong> ${escapeHtml(q.text)}</div>
+                  <div class="sp-question-marks">[${q.marks} ${q.marks === 1 ? "Mark" : "Marks"}]</div>
+                </div>
+                ${optsHtml}
+                ${mainInlineAkHtml}
+                ${orHtml}
+              </div>
+            `;
+          })
+          .join("");
+
+        return `
+          <div class="sp-section-block">
+            <div class="sp-section-heading">
+              <h3>${escapeHtml(sec.name)}${sec.title ? ` — ${escapeHtml(sec.title)}` : ""}</h3>
+              ${sec.instructions ? `<span style="font-size:12px;color:var(--text-muted);">${escapeHtml(sec.instructions)}</span>` : ""}
+            </div>
+            ${qsHtml}
+          </div>
+        `;
+      })
+      .join("");
+
+    const isBusy = Boolean(samplePaperState.isExpandingAnswerKey);
+    const toggleLabel =
+      isBusy && samplePaperState.expandingActionSource === "toggle"
+        ? "Preparing Answer Key..."
+        : samplePaperState.showAnswerKey
+        ? "Hide Answer Key"
+        : "Show Answer Key";
+    const printAkLabel =
+      isBusy && samplePaperState.expandingActionSource === "print"
+        ? "Preparing Answer Key..."
+        : "🖨️ Print with Answer Key";
+
+    panel.innerHTML = `
+      ${errHtml}
+      <div class="sp-paper-toolbar">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" id="btnSpBack" class="btn-rev-secondary">← Back to Saved Papers</button>
+          <button type="button" id="btnSpToggleAk" class="btn-rev-primary" ${isBusy ? "disabled" : ""}>${toggleLabel}</button>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" id="btnSpPrintPaper" class="btn-rev-secondary">🖨️ Print Question Paper</button>
+          <button type="button" id="btnSpPrintWithAk" class="btn-rev-secondary" ${isBusy ? "disabled" : ""}>${printAkLabel}</button>
+          <button type="button" id="btnSpDelete" class="btn-rev-secondary">🗑️ Delete</button>
+        </div>
+      </div>
+
+      <div class="sp-paper-sheet">
+        <div class="sp-paper-header">
+          <h2>${escapeHtml(header.title || rec.title || "Sample Question Paper")}</h2>
+          ${header.subject || rec.subject ? `<div class="sp-paper-subject">${escapeHtml(header.subject || rec.subject)}</div>` : ""}
+          ${rec.pattern_summary ? `<div style="font-size:12px;color:var(--text-muted);">${escapeHtml(rec.pattern_summary)}</div>` : ""}
+          <div class="sp-paper-meta-bar">
+            <span>Time Allowed: ${escapeHtml(header.time_allowed || `${rec.duration_minutes} Minutes`)}</span>
+            <span>Maximum Marks: ${header.max_marks || rec.total_marks}</span>
+          </div>
+        </div>
+
+        ${
+          Array.isArray(header.instructions) && header.instructions.length > 0
+            ? `<div class="sp-instructions-box">
+                <strong>General Instructions:</strong>
+                <ul>${header.instructions.map((inst) => `<li>${escapeHtml(inst)}</li>`).join("")}</ul>
+              </div>`
+            : ""
+        }
+
+        ${sectionsHtml}
+      </div>
+    `;
+
+    const backBtn = panel.querySelector("#btnSpBack");
+    if (backBtn) {
+      backBtn.addEventListener("click", () => {
+        samplePaperState.view = "setup";
+        samplePaperState.subTab = "saved";
+        renderSamplePapersWorkspace();
+      });
+    }
+
+    const toggleAkBtn = panel.querySelector("#btnSpToggleAk");
+    if (toggleAkBtn) {
+      toggleAkBtn.addEventListener("click", async () => {
+        try {
+          if (samplePaperState.isExpandingAnswerKey) return;
+          if (samplePaperState.showAnswerKey) {
+            samplePaperState.showAnswerKey = false;
+            renderSamplePaperViewer(panel);
+            return;
+          }
+          await ensureDetailedAnswerKeyReady(rec, "toggle");
+          samplePaperState.showAnswerKey = true;
+          renderSamplePaperViewer(panel);
+        } catch (err) {
+          console.error("btnSpToggleAk click error:", err);
+        }
+      });
+    }
+
+    const printPaperBtn = panel.querySelector("#btnSpPrintPaper");
+    if (printPaperBtn) {
+      printPaperBtn.addEventListener("click", () => {
+        document.body.classList.add("print-hide-answer-key");
+        window.print();
+        setTimeout(() => document.body.classList.remove("print-hide-answer-key"), 500);
+      });
+    }
+
+    const printAkBtn = panel.querySelector("#btnSpPrintWithAk");
+    if (printAkBtn) {
+      printAkBtn.addEventListener("click", async () => {
+        try {
+          if (samplePaperState.isExpandingAnswerKey) return;
+          const prev = samplePaperState.showAnswerKey;
+          await ensureDetailedAnswerKeyReady(rec, "print");
+          samplePaperState.showAnswerKey = true;
+          renderSamplePaperViewer(panel);
+          document.body.classList.remove("print-hide-answer-key");
+          window.print();
+          if (!prev) {
+            setTimeout(() => {
+              samplePaperState.showAnswerKey = false;
+              renderSamplePaperViewer(panel);
+            }, 500);
+          }
+        } catch (err) {
+          console.error("btnSpPrintWithAk click error:", err);
+        }
+      });
+    }
+
+    const delBtn = panel.querySelector("#btnSpDelete");
+    if (delBtn) delBtn.addEventListener("click", () => deleteSamplePaperById(rec.id));
+  } catch (err) {
+    console.error("renderSamplePaperViewer error:", err);
+  }
+}

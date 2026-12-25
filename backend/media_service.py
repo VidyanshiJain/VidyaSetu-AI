@@ -1492,3 +1492,60 @@ def process_uploaded_media_with_gemini(
                 print(f"[MEDIA_CLEANUP] Deleted remote Gemini file: {uploaded_file.name}", flush=True)
             except Exception as del_err:
                 print(f"[MEDIA_CLEANUP] Remote file delete skipped: {del_err}", flush=True)
+
+
+def extract_text_from_practice_upload(
+    file_path: str,
+    ext: str,
+    mime_type: str = "",
+    max_chars: int = 45000,
+) -> str:
+    """Extract clean plain text from an uploaded PYQ or notes file (.pdf, .png, .jpg, .jpeg, .webp, .txt, .md, .docx)."""
+    try:
+        clean_ext = (ext or "").strip().lower()
+        if clean_ext in {".txt", ".md", ".docx"}:
+            text = extract_text_from_document(file_path, clean_ext)
+            return (text or "")[:max_chars].strip()
+
+        if clean_ext == ".pdf":
+            import fitz  # pymupdf
+            from backend.ai_service import extract_text_from_image_bytes
+
+            doc = fitz.open(file_path)
+            try:
+                page_texts = []
+                for idx in range(len(doc)):
+                    pg_txt = (doc[idx].get_text("text") or "").strip()
+                    if pg_txt:
+                        page_texts.append(f"--- Page {idx + 1} ---\n{pg_txt}")
+                combined = "\n\n".join(page_texts).strip()
+
+                # Fallback to lightweight Gemini vision OCR if PDF is scanned/image-only
+                if len(combined) < 150 and len(doc) > 0:
+                    ocr_parts = []
+                    for idx in range(min(len(doc), 10)):
+                        pix = doc[idx].get_pixmap(dpi=150)
+                        png_bytes = pix.tobytes("png")
+                        pg_ocr = extract_text_from_image_bytes(png_bytes, "image/png")
+                        if pg_ocr:
+                            ocr_parts.append(f"--- Page {idx + 1} ---\n{pg_ocr}")
+                    combined = "\n\n".join(ocr_parts).strip()
+
+                return combined[:max_chars].strip()
+            finally:
+                doc.close()
+
+        if clean_ext in {".png", ".jpg", ".jpeg", ".webp"}:
+            from backend.ai_service import extract_text_from_image_bytes
+
+            with open(file_path, "rb") as f:
+                img_bytes = f.read()
+            text = extract_text_from_image_bytes(img_bytes, mime_type or "image/png")
+            return (text or "")[:max_chars].strip()
+
+        raise ValueError(f"Unsupported file format '{clean_ext}'. Allowed formats: .pdf, .png, .jpg, .jpeg, .webp, .txt, .docx.")
+    except ValueError:
+        raise
+    except Exception as e:
+        traceback.print_exc()
+        raise ValueError(f"Could not extract text from uploaded file: {str(e)}")
