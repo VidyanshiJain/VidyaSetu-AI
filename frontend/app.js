@@ -10,7 +10,6 @@ const extractBtn = document.getElementById("extractBtn");
 const statusText = document.getElementById("statusText");
 const visualSlot = document.getElementById("visualSlot");
 const notesDisplay = document.getElementById("notesDisplay");
-const modeCards = document.querySelectorAll(".mode-card");
 
 // PDF Page Range & Progress Elements
 const pdfRangeBar = document.getElementById("pdfRangeBar");
@@ -37,7 +36,20 @@ const folderUnitInput = document.getElementById("folderUnitInput");
 const addFolderBtn = document.getElementById("addFolderBtn");
 const foldersList = document.getElementById("foldersList");
 const savedNotesList = document.getElementById("savedNotesList");
+const explorerTree = document.getElementById("explorerTree");
 const notesCountBadge = document.getElementById("notesCountBadge");
+const emptyFoldersBanner = document.getElementById("emptyFoldersBanner");
+const emptyFoldersCountText = document.getElementById("emptyFoldersCountText");
+const reviewEmptyFoldersBtn = document.getElementById("reviewEmptyFoldersBtn");
+const dismissEmptyBannerBtn = document.getElementById("dismissEmptyBannerBtn");
+const emptyFoldersModal = document.getElementById("emptyFoldersModal");
+const emptyFoldersChecklist = document.getElementById("emptyFoldersChecklist");
+const cancelEmptyFoldersModalBtn = document.getElementById("cancelEmptyFoldersModalBtn");
+const confirmDeleteEmptyFoldersBtn = document.getElementById("confirmDeleteEmptyFoldersBtn");
+const singleEmptyFolderModal = document.getElementById("singleEmptyFolderModal");
+const singleEmptyFolderBody = document.getElementById("singleEmptyFolderBody");
+const keepSingleEmptyFolderBtn = document.getElementById("keepSingleEmptyFolderBtn");
+const deleteSingleEmptyFolderBtn = document.getElementById("deleteSingleEmptyFolderBtn");
 
 // Extractor Save/Export Toolbar
 const noteTitleInput = document.getElementById("noteTitleInput");
@@ -68,6 +80,22 @@ const toggleYoutubeLinkBtn = document.getElementById("toggleYoutubeLinkBtn");
 const stepProgressBar = document.getElementById("stepProgressBar");
 const activeMediaPlayerSlot = document.getElementById("activeMediaPlayerSlot");
 const draftStatusPill = document.getElementById("draftStatusPill");
+const saveChoiceBanner = document.getElementById("saveChoiceBanner");
+const saveChoiceTitle = document.getElementById("saveChoiceTitle");
+const saveChoiceBody = document.getElementById("saveChoiceBody");
+const btnUpdateExistingNote = document.getElementById("btnUpdateExistingNote");
+const btnSaveAsNewNote = document.getElementById("btnSaveAsNewNote");
+const btnKeepSavedVersion = document.getElementById("btnKeepSavedVersion");
+const appToast = document.getElementById("appToast");
+const reextractTargetBanner = document.getElementById("reextractTargetBanner");
+const reextractTargetTitle = document.getElementById("reextractTargetTitle");
+const reextractTargetHint = document.getElementById("reextractTargetHint");
+const cancelReextractBtn = document.getElementById("cancelReextractBtn");
+const savedNotePartialPill = document.getElementById("savedNotePartialPill");
+const reextractSavedNoteBtn = document.getElementById("reextractSavedNoteBtn");
+const savedPartialBanner = document.getElementById("savedPartialBanner");
+const savedPartialBody = document.getElementById("savedPartialBody");
+const completeSavedNoteBtn = document.getElementById("completeSavedNoteBtn");
 const streamProgressStrip = document.getElementById("streamProgressStrip");
 const streamStatusText = document.getElementById("streamStatusText");
 const streamMetaPill = document.getElementById("streamMetaPill");
@@ -103,7 +131,6 @@ const updateSavedNoteBtn = document.getElementById("updateSavedNoteBtn");
 const exportSavedPdfBtn = document.getElementById("exportSavedPdfBtn");
 const deleteSavedNoteBtn = document.getElementById("deleteSavedNoteBtn");
 const savedNoteStatusText = document.getElementById("savedNoteStatusText");
-const savedModeTabs = document.querySelectorAll(".saved-mode-tab");
 const savedVisualSlot = document.getElementById("savedVisualSlot");
 const savedNotesDisplay = document.getElementById("savedNotesDisplay");
 
@@ -383,6 +410,64 @@ if (streamStopBtn) {
   });
 }
 
+function showToast(message) {
+  try {
+    if (!appToast || !message) return;
+    if (appToastTimer) clearTimeout(appToastTimer);
+    appToast.textContent = String(message);
+    appToast.classList.remove("hidden");
+    appToastTimer = setTimeout(() => {
+      try {
+        if (appToast) appToast.classList.add("hidden");
+      } catch (_) {}
+    }, 4500);
+  } catch (err) {
+    console.error("showToast error:", err);
+  }
+}
+
+function hideSaveChoiceBanner() {
+  try {
+    saveChoiceScenario = null;
+    if (saveChoiceBanner) saveChoiceBanner.classList.add("hidden");
+    if (btnUpdateExistingNote) btnUpdateExistingNote.classList.remove("hidden");
+    if (btnKeepSavedVersion) btnKeepSavedVersion.classList.remove("hidden");
+  } catch (err) {
+    console.error("hideSaveChoiceBanner error:", err);
+  }
+}
+
+function showSaveChoiceBanner(scenario, metaObj = null) {
+  try {
+    if (!saveChoiceBanner || !saveChoiceTitle || !saveChoiceBody) return;
+    saveChoiceScenario = scenario;
+    saveChoiceTitle.textContent = "Save updated content";
+
+    if (scenario === "A") {
+      saveChoiceBody.textContent =
+        "A fuller version of this note has finished generating. Would you like to update the existing note or save this version as a new note?";
+    } else if (scenario === "B") {
+      const existingTitle = (metaObj && metaObj.title) ? String(metaObj.title) : "this source";
+      const dateStr = metaObj && metaObj.updated_at ? ` (updated ${new Date(metaObj.updated_at).toLocaleDateString()})` : "";
+      saveChoiceBody.textContent =
+        `A saved note already exists for "${existingTitle}"${dateStr}. Choose whether to update it or save this version as a new note.`;
+    } else if (scenario === "404") {
+      saveChoiceTitle.textContent = "Saved note no longer exists";
+      saveChoiceBody.textContent =
+        "The previously saved note could not be found (it may have been deleted). Save this version as a new note instead.";
+      if (btnUpdateExistingNote) btnUpdateExistingNote.classList.add("hidden");
+      saveChoiceBanner.classList.remove("hidden");
+      return;
+    }
+
+    if (btnUpdateExistingNote) btnUpdateExistingNote.classList.remove("hidden");
+    if (btnKeepSavedVersion) btnKeepSavedVersion.classList.remove("hidden");
+    saveChoiceBanner.classList.remove("hidden");
+  } catch (err) {
+    console.error("showSaveChoiceBanner error:", err);
+  }
+}
+
 function setDraftStatus(state) {
   try {
     if (state === "unsaved") {
@@ -394,6 +479,26 @@ function setDraftStatus(state) {
       if (saveNoteBtn) {
         saveNoteBtn.textContent = "💾 Save to Notes";
         saveNoteBtn.disabled = false;
+      }
+    } else if (state === "updates") {
+      isCurrentDraftSaved = false;
+      if (draftStatusPill) {
+        draftStatusPill.textContent = "Unsaved updates";
+        draftStatusPill.className = "draft-status-pill updates";
+      }
+      if (saveNoteBtn) {
+        saveNoteBtn.textContent = "💾 Save Changes";
+        saveNoteBtn.disabled = false;
+      }
+    } else if (state === "saving_progress") {
+      isCurrentDraftSaved = true;
+      if (draftStatusPill) {
+        draftStatusPill.textContent = "Saved (extraction in progress)";
+        draftStatusPill.className = "draft-status-pill saving-progress";
+      }
+      if (saveNoteBtn) {
+        saveNoteBtn.textContent = "Saved ✓";
+        saveNoteBtn.disabled = true;
       }
     } else if (state === "saved") {
       isCurrentDraftSaved = true;
@@ -452,25 +557,25 @@ const DEFAULT_EMPTY_NOTES = {
   exact: `
     <div class="empty-state">
       <span class="icon">📝</span>
-      <p>Notes upload karke "Exact Words & Recreated Diagram" mode mein "Generate Output" par click karein.</p>
+      <p>Upload a file or paste a YouTube link, then click "Generate Notes".</p>
     </div>
   `,
   mindmap: `
     <div class="empty-state">
       <span class="icon">🧠</span>
-      <p>Notes upload karke "Efficient Notes & Mindmap" mode mein "Generate Output" par click karein.</p>
+      <p>Upload a file or paste a YouTube link, then click "Generate Notes".</p>
     </div>
   `,
   savedExact: `
     <div class="empty-state">
       <span class="icon">📝</span>
-      <p>Is saved note mein Exact Notes save nahi hain.</p>
+      <p>No notes content saved for this item yet.</p>
     </div>
   `,
   savedMindmap: `
     <div class="empty-state">
       <span class="icon">🧠</span>
-      <p>Is saved note mein Mindmap & Summary save nahi hain.</p>
+      <p>No summary or mindmap saved for this item yet.</p>
     </div>
   `,
 };
@@ -658,29 +763,11 @@ function saveCurrentTabNotes() {
 }
 
 function markModeReady(mode, isReady = true) {
-  try {
-    const card = document.querySelector(`.mode-card[data-mode="${mode}"]`);
-    if (!card) return;
-    const badge = card.querySelector(".mode-ready-badge");
-    if (badge) {
-      badge.classList.toggle("hidden", !isReady);
-    }
-  } catch (err) {
-    console.error("markModeReady error:", err);
-  }
+  // No-op: mode cards removed in favor of unified Notes + Phase 6 Revision tabs
 }
 
 function markSavedTabReady(mode, isReady = true) {
-  try {
-    const tab = document.querySelector(`.saved-mode-tab[data-saved-mode="${mode}"]`);
-    if (!tab) return;
-    const badge = tab.querySelector(".saved-tab-badge");
-    if (badge) {
-      badge.classList.toggle("hidden", !isReady);
-    }
-  } catch (err) {
-    console.error("markSavedTabReady error:", err);
-  }
+  // No-op: saved mode tabs removed in favor of unified Notes + Phase 6 Revision tabs
 }
 
 function autoSuggestTitle() {
@@ -764,34 +851,15 @@ function renderExtractorState(mode) {
 function switchExtractorMode(targetMode) {
   try {
     if (!targetMode || !extractorState[targetMode]) return;
-
     if (targetMode !== selectedMode) {
       saveCurrentTabNotes();
       selectedMode = targetMode;
     }
-
-    modeCards.forEach((c) => {
-      const isMatch = c.getAttribute("data-mode") === selectedMode;
-      c.classList.toggle("active", isMatch);
-    });
-
     renderExtractorState(selectedMode);
   } catch (err) {
     console.error("switchExtractorMode error:", err);
   }
 }
-
-// Top 2 mode cards act as persistent tabs for Extractor View
-modeCards.forEach((card) => {
-  card.addEventListener("click", () => {
-    try {
-      const targetMode = card.getAttribute("data-mode") || "exact";
-      switchExtractorMode(targetMode);
-    } catch (err) {
-      console.error("Mode card click error:", err);
-    }
-  });
-});
 
 // Generic delegated handlers for both #notesDisplay and #savedNotesDisplay
 function attachNotesDelegatedHandlers(displayEl, getTargetContextFn) {
@@ -803,7 +871,7 @@ function attachNotesDelegatedHandlers(displayEl, getTargetContextFn) {
         const ctx = getTargetContextFn();
         saveNotesFromElement(displayEl, ctx.stateObj, ctx.modeKey);
         if (displayEl === notesDisplay && isCurrentDraftSaved) {
-          setDraftStatus("unsaved");
+          setDraftStatus(linkedSavedNoteId ? "updates" : "unsaved");
         }
       } catch (err) {
         console.error("Display input sync error:", err);
@@ -1214,7 +1282,7 @@ function renderMindmapFromJson(data, targetSlotEl = visualSlot) {
   } catch (err) {
     console.error("renderMindmapFromJson error:", err);
     if (targetSlotEl) {
-      targetSlotEl.innerHTML = `<div class="visual-error">Mindmap render karne mein error aaya: ${escapeHtml(err.message)}</div>`;
+      targetSlotEl.innerHTML = `<div class="visual-error">Could not render mindmap: ${escapeHtml(err.message)}</div>`;
       targetSlotEl.classList.remove("hidden");
     }
   }
@@ -1234,9 +1302,16 @@ function showExtractorView() {
     savedNoteView.classList.add("hidden");
     extractorView.classList.remove("hidden");
     activeSidebarNoteId = null;
-    savedNotesList.querySelectorAll(".saved-note-item").forEach((el) => {
-      el.classList.remove("active");
-    });
+    if (explorerTree) {
+      explorerTree.querySelectorAll(".explorer-note-row").forEach((el) => {
+        el.classList.remove("active");
+      });
+    }
+    if (savedNotesList) {
+      savedNotesList.querySelectorAll(".saved-note-item").forEach((el) => {
+        el.classList.remove("active");
+      });
+    }
     redrawVisibleMindmapConnectors();
   } catch (err) {
     console.error("showExtractorView error:", err);
@@ -1284,28 +1359,11 @@ function switchSavedNoteMode(targetMode) {
       saveNotesFromElement(savedNotesDisplay, savedNoteState, savedNoteState.activeMode);
       savedNoteState.activeMode = targetMode;
     }
-
-    savedModeTabs.forEach((tab) => {
-      const isMatch = tab.getAttribute("data-saved-mode") === savedNoteState.activeMode;
-      tab.classList.toggle("active", isMatch);
-    });
-
     renderSavedNoteTab(savedNoteState.activeMode);
   } catch (err) {
     console.error("switchSavedNoteMode error:", err);
   }
 }
-
-savedModeTabs.forEach((tab) => {
-  tab.addEventListener("click", () => {
-    try {
-      const targetMode = tab.getAttribute("data-saved-mode") || "exact";
-      switchSavedNoteMode(targetMode);
-    } catch (err) {
-      console.error("Saved mode tab click error:", err);
-    }
-  });
-});
 
 backToExtractorBtn.addEventListener("click", () => {
   try {
@@ -1356,75 +1414,687 @@ function populateFolderDatalists(folders) {
   }
 }
 
+// ===== VS CODE / ANTIGRAVITY-STYLE EXPLORER TREE & EMPTY CLEANUP =====
+const EXPLORER_EXPANDED_STORAGE_KEY = "vidyasetu_explorer_expanded_v1";
+
+function loadPersistedExpandedIds() {
+  try {
+    const raw = localStorage.getItem(EXPLORER_EXPANDED_STORAGE_KEY);
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return new Set();
+    return new Set(
+      arr
+        .map((x) => {
+          if (typeof x === "number") return `folder:${x}`;
+          const s = String(x || "").trim();
+          if (/^\d+$/.test(s)) return `folder:${s}`;
+          return s;
+        })
+        .filter((s) => s.startsWith("subject:") || s.startsWith("folder:"))
+    );
+  } catch (err) {
+    return new Set();
+  }
+}
+
+function savePersistedExpandedIds(keySet) {
+  try {
+    localStorage.setItem(EXPLORER_EXPANDED_STORAGE_KEY, JSON.stringify(Array.from(keySet)));
+  } catch (err) {}
+}
+
+const EXPLORER_SVG_CHEVRON = `<svg class="explorer-chevron-svg" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M6 3.5L10.5 8L6 12.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const EXPLORER_SVG_FOLDER_CLOSED = `<svg class="explorer-folder-svg" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M1.75 3.5C1.75 2.81 2.31 2.25 3 2.25H6.1L7.55 3.75H13C13.69 3.75 14.25 4.31 14.25 5V12.25C14.25 12.94 13.69 13.5 13 13.5H3C2.31 13.5 1.75 12.94 1.75 12.25V3.5Z" fill="#f59e0b" fill-opacity="0.2" stroke="#d97706" stroke-width="1.2"/></svg>`;
+const EXPLORER_SVG_FOLDER_OPEN = `<svg class="explorer-folder-svg" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M1.75 3.5C1.75 2.81 2.31 2.25 3 2.25H6.1L7.55 3.75H13C13.69 3.75 14.25 4.31 14.25 5V6.25H3.3L1.75 12.25V3.5Z" fill="#f59e0b" fill-opacity="0.22" stroke="#d97706" stroke-width="1.2"/><path d="M1.9 12.5L3.35 6.5H14.25L12.8 12.5C12.66 13.08 12.14 13.5 11.54 13.5H2.85C2.21 13.5 1.75 12.92 1.9 12.5Z" fill="#fbbf24" fill-opacity="0.28" stroke="#d97706" stroke-width="1.2"/></svg>`;
+
+function getShortFolderLabel(folder) {
+  try {
+    if (!folder) return "Folder";
+    const unit = String(folder.unit || "").trim();
+    const subj = String(folder.subject || "").trim();
+    if (unit && unit !== "__root__") {
+      return unit.includes(" / ") ? unit.split(" / ").pop().trim() : unit;
+    }
+    return subj || "Folder";
+  } catch (err) {
+    return "Folder";
+  }
+}
+
+const explorerState = {
+  folders: [],
+  notes: [],
+  expandedKeys: loadPersistedExpandedIds(),
+  emptyFolders: [],
+  emptyBannerDismissed: false,
+  pendingSingleEmptyFolder: null,
+};
+
 function renderFoldersList(folders) {
   try {
-    const totalCount = folders.reduce((sum, f) => sum + Number(f.note_count || 0), 0);
-    const isAllActive = !activeFolderFilter.subject && !activeFolderFilter.unit;
+    explorerState.folders = Array.isArray(folders) ? folders : [];
+    renderExplorerTree();
+  } catch (err) {
+    console.error("renderFoldersList error:", err);
+  }
+}
 
-    const grouped = new Map();
+function renderSavedNotesList(notes) {
+  try {
+    explorerState.notes = Array.isArray(notes) ? notes : [];
+    if (notesCountBadge) notesCountBadge.textContent = String(explorerState.notes.length);
+    renderExplorerTree();
+  } catch (err) {
+    console.error("renderSavedNotesList error:", err);
+  }
+}
+
+function renderExplorerTree() {
+  try {
+    if (!explorerTree) return;
+    const folders = explorerState.folders || [];
+    const notes = explorerState.notes || [];
+    const searchQuery = searchNotesInput ? searchNotesInput.value.trim().toLowerCase() : "";
+
+    const folderById = new Map();
+    const childrenByParent = new Map();
+    const folderByKey = new Map();
+
     folders.forEach((f) => {
-      if (!grouped.has(f.subject)) grouped.set(f.subject, []);
-      grouped.get(f.subject).push(f);
+      folderById.set(Number(f.id), f);
+      const pid = f.parent_id ? Number(f.parent_id) : 0;
+      if (!childrenByParent.has(pid)) childrenByParent.set(pid, []);
+      childrenByParent.get(pid).push(f);
+      folderByKey.set(`${String(f.subject || "").trim().toLowerCase()}|||${String(f.unit || "").trim().toLowerCase()}`, f);
     });
 
-    let html = `
-      <div class="folder-pill ${isAllActive ? "active" : ""}" data-filter-type="all">
-        <span>📚 All Notes</span>
-        <span class="folder-count">${totalCount}</span>
-      </div>
-    `;
+    const notesByFolderId = new Map();
+    const unfiledNotes = [];
+    notes.forEach((n) => {
+      let matchFolder = null;
+      if (n.folder_id && folderById.has(Number(n.folder_id))) {
+        matchFolder = folderById.get(Number(n.folder_id));
+      } else {
+        matchFolder = folderByKey.get(
+          `${String(n.subject || "").trim().toLowerCase()}|||${String(n.unit || "").trim().toLowerCase()}`
+        );
+      }
+      if (matchFolder) {
+        if (!notesByFolderId.has(matchFolder.id)) notesByFolderId.set(matchFolder.id, []);
+        notesByFolderId.get(matchFolder.id).push(n);
+      } else {
+        unfiledNotes.push(n);
+      }
+    });
 
-    grouped.forEach((unitItems, subjectName) => {
-      const subjCount = unitItems.reduce((s, u) => s + Number(u.note_count || 0), 0);
-      const isSubjActive = activeFolderFilter.subject === subjectName && !activeFolderFilter.unit;
-      html += `
-        <div class="folder-pill ${isSubjActive ? "active" : ""}" data-filter-type="subject" data-subject="${escapeHtml(subjectName)}">
-          <span>📁 ${escapeHtml(subjectName)}</span>
-          <span class="folder-count">${subjCount}</span>
+    // Sort notes alphabetically (case-insensitive) inside each folder and at root
+    const sortByTitle = (a, b) =>
+      String(a.title || "").localeCompare(String(b.title || ""), undefined, { sensitivity: "base" });
+    notesByFolderId.forEach((arr) => arr.sort(sortByTitle));
+    unfiledNotes.sort(sortByTitle);
+
+    const countNestedNotes = (fid) => {
+      let total = (notesByFolderId.get(fid) || []).length;
+      const kids = childrenByParent.get(fid) || [];
+      kids.forEach((k) => {
+        total += countNestedNotes(k.id);
+      });
+      return total;
+    };
+
+    // Group root folders (parent_id == null) into virtual Subject nodes when subject & unit are distinct
+    const subjectGroupsMap = new Map(); // lowerSubject -> { key, label, folders: [] }
+    const directRootFolders = [];
+
+    (childrenByParent.get(0) || []).forEach((f) => {
+      const subj = String(f.subject || "").trim();
+      const unit = String(f.unit || "").trim();
+      if (subj && unit && unit !== "__root__" && unit.toLowerCase() !== subj.toLowerCase()) {
+        const sLower = subj.toLowerCase();
+        if (!subjectGroupsMap.has(sLower)) {
+          subjectGroupsMap.set(sLower, {
+            key: `subject:${sLower}`,
+            subjectKey: sLower,
+            label: subj,
+            folders: [],
+          });
+        }
+        subjectGroupsMap.get(sLower).folders.push(f);
+      } else {
+        directRootFolders.push(f);
+      }
+    });
+
+    // When searching, auto-expand matching Subject groups and ancestor folders without overwriting localStorage
+    const searchExpandedKeys = new Set();
+    if (searchQuery) {
+      notes.forEach((n) => {
+        let f =
+          n.folder_id && folderById.has(Number(n.folder_id))
+            ? folderById.get(Number(n.folder_id))
+            : folderByKey.get(
+                `${String(n.subject || "").trim().toLowerCase()}|||${String(n.unit || "").trim().toLowerCase()}`
+              );
+        while (f) {
+          searchExpandedKeys.add(`folder:${f.id}`);
+          if (!f.parent_id) {
+            const sLower = String(f.subject || "").trim().toLowerCase();
+            if (subjectGroupsMap.has(sLower)) {
+              searchExpandedKeys.add(`subject:${sLower}`);
+            }
+          }
+          f = f.parent_id ? folderById.get(Number(f.parent_id)) : null;
+        }
+      });
+    }
+
+    const renderNoteRowHtml = (n) => {
+      const isActive = activeSidebarNoteId === n.id;
+      const badgeInfo = getSourceBadgeInfo(n.source_type);
+      const safeTitle = escapeHtml(n.title || "Untitled Note");
+      return `
+        <div class="explorer-row explorer-note-row ${isActive ? "active" : ""}" role="treeitem" tabindex="0" data-note-id="${n.id}" title="${safeTitle}">
+          <div class="explorer-row-main">
+            <span class="explorer-chevron-spacer" aria-hidden="true"></span>
+            <span class="explorer-icon">${badgeInfo.icon}</span>
+            <span class="explorer-label">${safeTitle}</span>
+          </div>
+          <div class="explorer-actions">
+            <button type="button" class="explorer-action-btn btn-delete-note" data-delete-id="${n.id}" title="Delete Note">🗑️</button>
+          </div>
         </div>
       `;
+    };
 
-      unitItems.forEach((u) => {
-        const isUnitActive =
-          activeFolderFilter.subject === u.subject && activeFolderFilter.unit === u.unit;
-        html += `
-          <div class="folder-pill folder-unit-pill ${isUnitActive ? "active" : ""}" data-filter-type="unit" data-subject="${escapeHtml(u.subject)}" data-unit="${escapeHtml(u.unit)}">
-            <span>📄 ${escapeHtml(u.unit)}</span>
-            <span class="folder-count">${Number(u.note_count || 0)}</span>
+    const renderFolderNodeHtml = (f) => {
+      const childFolders = (childrenByParent.get(f.id) || []).sort((a, b) =>
+        getShortFolderLabel(a).localeCompare(getShortFolderLabel(b), undefined, { sensitivity: "base" })
+      );
+      const directNotes = notesByFolderId.get(f.id) || [];
+      const totalNested = countNestedNotes(f.id);
+
+      if (searchQuery && totalNested === 0) {
+        return "";
+      }
+
+      const nodeKey = `folder:${f.id}`;
+      const isExpanded = searchQuery
+        ? searchExpandedKeys.has(nodeKey)
+        : explorerState.expandedKeys.has(nodeKey);
+      const iconSvg = isExpanded ? EXPLORER_SVG_FOLDER_OPEN : EXPLORER_SVG_FOLDER_CLOSED;
+      const shortLabel = escapeHtml(getShortFolderLabel(f));
+
+      const childrenHtml =
+        childFolders.map((cf) => renderFolderNodeHtml(cf)).join("") +
+        directNotes.map((n) => renderNoteRowHtml(n)).join("");
+
+      return `
+        <div class="explorer-node" data-folder-node-id="${f.id}">
+          <div class="explorer-row explorer-folder-row ${isExpanded ? "expanded" : ""}" role="treeitem" aria-expanded="${isExpanded ? "true" : "false"}" tabindex="0" data-node-key="${nodeKey}" data-folder-id="${f.id}" title="${shortLabel}">
+            <div class="explorer-row-main">
+              <span class="explorer-chevron">${EXPLORER_SVG_CHEVRON}</span>
+              <span class="explorer-icon">${iconSvg}</span>
+              <span class="explorer-label">${shortLabel}</span>
+            </div>
+            ${!isExpanded && totalNested > 0 ? `<span class="explorer-count-badge">${totalNested}</span>` : ""}
+            <div class="explorer-actions">
+              <button type="button" class="explorer-action-btn btn-add-subfolder" data-parent-id="${f.id}" title="New Subfolder">+</button>
+              <button type="button" class="explorer-action-btn btn-rename-folder" data-folder-id="${f.id}" title="Rename Folder">✎</button>
+              <button type="button" class="explorer-action-btn btn-delete-folder" data-folder-id="${f.id}" title="Delete Folder">🗑️</button>
+            </div>
           </div>
-        `;
+          <div class="explorer-children ${isExpanded ? "" : "hidden"}" role="group">
+            ${childrenHtml || `<div class="sidebar-empty" style="padding:4px 6px;font-size:11px;text-align:left;">Empty folder</div>`}
+          </div>
+        </div>
+      `;
+    };
+
+    const renderSubjectGroupHtml = (group) => {
+      const sortedFolders = [...group.folders].sort((a, b) =>
+        getShortFolderLabel(a).localeCompare(getShortFolderLabel(b), undefined, { sensitivity: "base" })
+      );
+      const totalNested = sortedFolders.reduce((sum, f) => sum + countNestedNotes(f.id), 0);
+
+      if (searchQuery && totalNested === 0) {
+        return "";
+      }
+
+      const isExpanded = searchQuery
+        ? searchExpandedKeys.has(group.key)
+        : explorerState.expandedKeys.has(group.key);
+      const iconSvg = isExpanded ? EXPLORER_SVG_FOLDER_OPEN : EXPLORER_SVG_FOLDER_CLOSED;
+      const safeLabel = escapeHtml(group.label);
+      const childrenHtml = sortedFolders.map((f) => renderFolderNodeHtml(f)).join("");
+
+      return `
+        <div class="explorer-node" data-subject-key="${escapeHtml(group.key)}">
+          <div class="explorer-row explorer-folder-row explorer-subject-row ${isExpanded ? "expanded" : ""}" role="treeitem" aria-expanded="${isExpanded ? "true" : "false"}" tabindex="0" data-node-key="${escapeHtml(group.key)}" data-subject-label="${safeLabel}" title="${safeLabel}">
+            <div class="explorer-row-main">
+              <span class="explorer-chevron">${EXPLORER_SVG_CHEVRON}</span>
+              <span class="explorer-icon">${iconSvg}</span>
+              <span class="explorer-label">${safeLabel}</span>
+            </div>
+            ${!isExpanded && totalNested > 0 ? `<span class="explorer-count-badge">${totalNested}</span>` : ""}
+            <div class="explorer-actions">
+              <button type="button" class="explorer-action-btn btn-add-unit-to-subject" data-subject-label="${safeLabel}" title="New Folder in ${safeLabel}">+</button>
+            </div>
+          </div>
+          <div class="explorer-children ${isExpanded ? "" : "hidden"}" role="group">
+            ${childrenHtml}
+          </div>
+        </div>
+      `;
+    };
+
+    const sortedGroups = Array.from(subjectGroupsMap.values()).sort((a, b) =>
+      a.label.localeCompare(b.label, undefined, { sensitivity: "base" })
+    );
+    const sortedDirectRoots = [...directRootFolders].sort((a, b) =>
+      getShortFolderLabel(a).localeCompare(getShortFolderLabel(b), undefined, { sensitivity: "base" })
+    );
+
+    const treeHtml =
+      sortedGroups.map((g) => renderSubjectGroupHtml(g)).join("") +
+      sortedDirectRoots.map((f) => renderFolderNodeHtml(f)).join("") +
+      unfiledNotes.map((n) => renderNoteRowHtml(n)).join("");
+
+    explorerTree.innerHTML =
+      treeHtml || `<div class="sidebar-empty">No folders or notes found.</div>`;
+
+    bindExplorerEvents();
+  } catch (err) {
+    console.error("renderExplorerTree error:", err);
+  }
+}
+
+function expandNoteAncestors(note) {
+  try {
+    if (!note) return;
+    const folders = explorerState.folders || [];
+    const folderById = new Map();
+    folders.forEach((f) => folderById.set(Number(f.id), f));
+
+    let matchFolder = null;
+    if (note.folder_id && folderById.has(Number(note.folder_id))) {
+      matchFolder = folderById.get(Number(note.folder_id));
+    } else {
+      const sLower = String(note.subject || "").trim().toLowerCase();
+      const uLower = String(note.unit || "").trim().toLowerCase();
+      matchFolder = folders.find(
+        (f) =>
+          String(f.subject || "").trim().toLowerCase() === sLower &&
+          String(f.unit || "").trim().toLowerCase() === uLower
+      );
+    }
+
+    let changed = false;
+    let curr = matchFolder;
+    while (curr) {
+      const fKey = `folder:${curr.id}`;
+      if (!explorerState.expandedKeys.has(fKey)) {
+        explorerState.expandedKeys.add(fKey);
+        changed = true;
+      }
+      if (!curr.parent_id) {
+        const subj = String(curr.subject || "").trim();
+        const unit = String(curr.unit || "").trim();
+        if (subj && unit && unit !== "__root__" && unit.toLowerCase() !== subj.toLowerCase()) {
+          const sKey = `subject:${subj.toLowerCase()}`;
+          if (!explorerState.expandedKeys.has(sKey)) {
+            explorerState.expandedKeys.add(sKey);
+            changed = true;
+          }
+        }
+      }
+      curr = curr.parent_id ? folderById.get(Number(curr.parent_id)) : null;
+    }
+
+    if (changed) {
+      savePersistedExpandedIds(explorerState.expandedKeys);
+      renderExplorerTree();
+    }
+  } catch (err) {
+    console.error("expandNoteAncestors error:", err);
+  }
+}
+
+function toggleExplorerNode(nodeKey, forceState = null) {
+  try {
+    const key = String(nodeKey || "").trim();
+    if (!key) return;
+    const isCurrentlyExpanded = explorerState.expandedKeys.has(key);
+    const nextState = forceState === null ? !isCurrentlyExpanded : Boolean(forceState);
+    if (nextState) explorerState.expandedKeys.add(key);
+    else explorerState.expandedKeys.delete(key);
+    savePersistedExpandedIds(explorerState.expandedKeys);
+    renderExplorerTree();
+  } catch (err) {
+    console.error("toggleExplorerNode error:", err);
+  }
+}
+
+function bindExplorerEvents() {
+  try {
+    if (!explorerTree) return;
+
+    explorerTree.querySelectorAll(".explorer-folder-row").forEach((row) => {
+      row.addEventListener("click", (e) => {
+        try {
+          if (e.target && e.target.closest(".explorer-actions")) return;
+          toggleExplorerNode(row.getAttribute("data-node-key"));
+        } catch (err) {
+          console.error("Folder row click error:", err);
+        }
+      });
+
+      row.addEventListener("keydown", (e) => {
+        try {
+          const nKey = row.getAttribute("data-node-key");
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            toggleExplorerNode(nKey);
+          } else if (e.key === "ArrowRight") {
+            e.preventDefault();
+            toggleExplorerNode(nKey, true);
+          } else if (e.key === "ArrowLeft") {
+            e.preventDefault();
+            toggleExplorerNode(nKey, false);
+          }
+        } catch (err) {
+          console.error("Folder row keydown error:", err);
+        }
       });
     });
 
-    foldersList.innerHTML = html;
-
-    foldersList.querySelectorAll(".folder-pill").forEach((pill) => {
-      pill.addEventListener("click", () => {
+    explorerTree.querySelectorAll(".btn-add-unit-to-subject").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
         try {
-          const type = pill.getAttribute("data-filter-type");
-          if (type === "all") {
-            activeFolderFilter = { subject: null, unit: null };
-          } else if (type === "subject") {
-            activeFolderFilter = {
-              subject: pill.getAttribute("data-subject"),
-              unit: null,
-            };
-          } else if (type === "unit") {
-            activeFolderFilter = {
-              subject: pill.getAttribute("data-subject"),
-              unit: pill.getAttribute("data-unit"),
-            };
+          e.stopPropagation();
+          const subj = btn.getAttribute("data-subject-label") || "";
+          if (newFolderForm) newFolderForm.classList.remove("hidden");
+          if (folderSubjectInput) folderSubjectInput.value = subj;
+          if (folderUnitInput) {
+            folderUnitInput.value = "";
+            folderUnitInput.focus();
           }
-          renderFoldersList(folders);
-          loadSavedNotes();
         } catch (err) {
-          console.error("Folder filter click error:", err);
+          console.error("btn-add-unit-to-subject error:", err);
+        }
+      });
+    });
+
+    explorerTree.querySelectorAll(".explorer-note-row").forEach((row) => {
+      row.addEventListener("click", (e) => {
+        try {
+          if (e.target && e.target.closest(".explorer-actions")) return;
+          const id = Number(row.getAttribute("data-note-id"));
+          if (id) openSavedNote(id);
+        } catch (err) {
+          console.error("Note row click error:", err);
+        }
+      });
+
+      row.addEventListener("keydown", (e) => {
+        try {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            const id = Number(row.getAttribute("data-note-id"));
+            if (id) openSavedNote(id);
+          }
+        } catch (err) {
+          console.error("Note row keydown error:", err);
+        }
+      });
+    });
+
+    explorerTree.querySelectorAll(".btn-add-subfolder").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        try {
+          e.stopPropagation();
+          const parentId = Number(btn.getAttribute("data-parent-id"));
+          const subName = prompt("Enter subfolder name:");
+          if (!subName || !subName.trim()) return;
+          const parentFolder = explorerState.folders.find((f) => Number(f.id) === parentId);
+          const subj = parentFolder ? `${parentFolder.subject} / ${parentId}` : `Sub_${parentId}`;
+          const res = await fetch(`${API_BASE}/folders`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ subject: subj, unit: subName.trim(), name: subName.trim(), parent_id: parentId }),
+          });
+          const data = await res.json();
+          if (!res.ok || data.status === "error") throw new Error(data.message || `HTTP ${res.status}`);
+          explorerState.expandedKeys.add(`folder:${parentId}`);
+          savePersistedExpandedIds(explorerState.expandedKeys);
+          await loadFolders();
+          await checkEmptyFoldersBanner();
+        } catch (err) {
+          console.error("btn-add-subfolder error:", err);
+          showToast(`Could not create subfolder: ${err.message}`);
+        }
+      });
+    });
+
+    explorerTree.querySelectorAll(".btn-rename-folder").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        try {
+          e.stopPropagation();
+          const fid = Number(btn.getAttribute("data-folder-id"));
+          const folder = explorerState.folders.find((f) => Number(f.id) === fid);
+          const currentLabel = folder ? (folder.parent_id ? folder.unit : folder.name) : "";
+          const newName = prompt("Rename folder:", currentLabel);
+          if (!newName || !newName.trim() || newName.trim() === currentLabel) return;
+          const res = await fetch(`${API_BASE}/folders/${fid}`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: newName.trim() }),
+          });
+          const data = await res.json();
+          if (!res.ok || data.status === "error") throw new Error(data.message || `HTTP ${res.status}`);
+          await loadFolders();
+          await loadSavedNotes();
+        } catch (err) {
+          console.error("btn-rename-folder error:", err);
+          showToast(`Could not rename folder: ${err.message}`);
+        }
+      });
+    });
+
+    explorerTree.querySelectorAll(".btn-delete-folder").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        try {
+          e.stopPropagation();
+          const fid = Number(btn.getAttribute("data-folder-id"));
+          const folder = explorerState.folders.find((f) => Number(f.id) === fid);
+          const fname = (folder && folder.name) || "this folder";
+          if (!confirm(`Delete "${fname}"? (Only empty folders can be deleted.)`)) return;
+          const res = await fetch(`${API_BASE}/folders/${fid}`, { method: "DELETE" });
+          const data = await res.json();
+          if (!res.ok || data.status === "error") throw new Error(data.message || `HTTP ${res.status}`);
+          await loadFolders();
+          await checkEmptyFoldersBanner();
+          showToast("Folder deleted.");
+        } catch (err) {
+          console.error("btn-delete-folder error:", err);
+          showToast(err.message);
+        }
+      });
+    });
+
+    explorerTree.querySelectorAll(".btn-delete-note").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        try {
+          e.stopPropagation();
+          const id = Number(btn.getAttribute("data-delete-id"));
+          if (!id) return;
+          if (!confirm("Are you sure you want to delete this saved note?")) return;
+
+          const res = await fetch(`${API_BASE}/notes/${id}`, { method: "DELETE" });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = await res.json();
+          if (data.status === "error") throw new Error(data.message);
+
+          if (savedNoteState.noteId === id) {
+            savedNoteState = createEmptySavedNoteState();
+            showExtractorView();
+          }
+          await loadFolders();
+          await loadSavedNotes();
+          if (data.emptied_folder) {
+            promptSingleEmptyFolder(data.emptied_folder);
+          } else {
+            await checkEmptyFoldersBanner();
+          }
+        } catch (err) {
+          console.error("Delete note error:", err);
+          if (statusText) statusText.textContent = `Delete failed: ${err.message}`;
         }
       });
     });
   } catch (err) {
-    console.error("renderFoldersList error:", err);
+    console.error("bindExplorerEvents error:", err);
   }
+}
+
+async function checkEmptyFoldersBanner() {
+  try {
+    if (!emptyFoldersBanner || explorerState.emptyBannerDismissed) return;
+    const res = await fetch(`${API_BASE}/folders/empty`);
+    if (!res.ok) return;
+    const data = await res.json();
+    const folders = Array.isArray(data.folders) ? data.folders : [];
+    explorerState.emptyFolders = folders;
+    if (folders.length > 0) {
+      if (emptyFoldersCountText) {
+        emptyFoldersCountText.textContent = `${folders.length} empty ${folders.length === 1 ? "folder" : "folders"}`;
+      }
+      emptyFoldersBanner.classList.remove("hidden");
+    } else {
+      emptyFoldersBanner.classList.add("hidden");
+    }
+  } catch (err) {
+    console.error("checkEmptyFoldersBanner error:", err);
+  }
+}
+
+function promptSingleEmptyFolder(folderObj) {
+  try {
+    if (!folderObj || !singleEmptyFolderModal || !singleEmptyFolderBody) return;
+    explorerState.pendingSingleEmptyFolder = folderObj;
+    singleEmptyFolderBody.textContent = `"${folderObj.name || "This folder"}" is now empty. Would you like to delete it?`;
+    singleEmptyFolderModal.classList.remove("hidden");
+  } catch (err) {
+    console.error("promptSingleEmptyFolder error:", err);
+  }
+}
+
+if (dismissEmptyBannerBtn && emptyFoldersBanner) {
+  dismissEmptyBannerBtn.addEventListener("click", () => {
+    try {
+      explorerState.emptyBannerDismissed = true;
+      emptyFoldersBanner.classList.add("hidden");
+    } catch (err) {}
+  });
+}
+
+if (reviewEmptyFoldersBtn && emptyFoldersModal && emptyFoldersChecklist) {
+  reviewEmptyFoldersBtn.addEventListener("click", async () => {
+    try {
+      await checkEmptyFoldersBanner();
+      const empty = explorerState.emptyFolders || [];
+      if (!empty.length) {
+        showToast("No empty folders found.");
+        return;
+      }
+      emptyFoldersChecklist.innerHTML = empty
+        .map(
+          (f) => `
+          <label class="empty-folder-check-item">
+            <input type="checkbox" class="empty-folder-checkbox" value="${f.id}" checked />
+            <span>📁 ${escapeHtml(f.name || f.unit)}</span>
+          </label>`
+        )
+        .join("");
+      emptyFoldersModal.classList.remove("hidden");
+    } catch (err) {
+      console.error("reviewEmptyFoldersBtn error:", err);
+    }
+  });
+}
+
+if (cancelEmptyFoldersModalBtn && emptyFoldersModal) {
+  cancelEmptyFoldersModalBtn.addEventListener("click", () => {
+    try {
+      explorerState.emptyBannerDismissed = true;
+      emptyFoldersModal.classList.add("hidden");
+      if (emptyFoldersBanner) emptyFoldersBanner.classList.add("hidden");
+    } catch (err) {}
+  });
+}
+
+if (confirmDeleteEmptyFoldersBtn && emptyFoldersModal && emptyFoldersChecklist) {
+  confirmDeleteEmptyFoldersBtn.addEventListener("click", async () => {
+    try {
+      const checkedIds = Array.from(emptyFoldersChecklist.querySelectorAll(".empty-folder-checkbox:checked"))
+        .map((cb) => Number(cb.value))
+        .filter(Boolean);
+      if (!checkedIds.length) {
+        emptyFoldersModal.classList.add("hidden");
+        return;
+      }
+      confirmDeleteEmptyFoldersBtn.disabled = true;
+      const res = await fetch(`${API_BASE}/folders/cleanup`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ folder_ids: checkedIds }),
+      });
+      const data = await res.json();
+      if (!res.ok || data.status === "error") throw new Error(data.message || `HTTP ${res.status}`);
+      emptyFoldersModal.classList.add("hidden");
+      await loadFolders();
+      await checkEmptyFoldersBanner();
+      const delCount = Array.isArray(data.deleted_ids) ? data.deleted_ids.length : 0;
+      showToast(`Deleted ${delCount} empty ${delCount === 1 ? "folder" : "folders"}.`);
+    } catch (err) {
+      console.error("confirmDeleteEmptyFoldersBtn error:", err);
+      showToast(`Cleanup failed: ${err.message}`);
+    } finally {
+      confirmDeleteEmptyFoldersBtn.disabled = false;
+    }
+  });
+}
+
+if (keepSingleEmptyFolderBtn && singleEmptyFolderModal) {
+  keepSingleEmptyFolderBtn.addEventListener("click", () => {
+    try {
+      explorerState.pendingSingleEmptyFolder = null;
+      singleEmptyFolderModal.classList.add("hidden");
+    } catch (err) {}
+  });
+}
+
+if (deleteSingleEmptyFolderBtn && singleEmptyFolderModal) {
+  deleteSingleEmptyFolderBtn.addEventListener("click", async () => {
+    try {
+      const target = explorerState.pendingSingleEmptyFolder;
+      if (!target || !target.id) return;
+      deleteSingleEmptyFolderBtn.disabled = true;
+      const res = await fetch(`${API_BASE}/folders/${target.id}`, { method: "DELETE" });
+      const data = await res.json();
+      if (!res.ok || data.status === "error") throw new Error(data.message || `HTTP ${res.status}`);
+      explorerState.pendingSingleEmptyFolder = null;
+      singleEmptyFolderModal.classList.add("hidden");
+      await loadFolders();
+      await checkEmptyFoldersBanner();
+      showToast("Empty folder deleted.");
+    } catch (err) {
+      console.error("deleteSingleEmptyFolderBtn error:", err);
+      showToast(err.message);
+    } finally {
+      deleteSingleEmptyFolderBtn.disabled = false;
+    }
+  });
 }
 
 async function loadFolders() {
@@ -1445,7 +2115,7 @@ addFolderBtn.addEventListener("click", async () => {
     const subject = folderSubjectInput.value.trim();
     const unit = folderUnitInput.value.trim() || "Unit 1";
     if (!subject) {
-      statusText.textContent = "Folder add karne ke liye Subject name likhein.";
+      statusText.textContent = "Please enter a Subject name to add a folder.";
       return;
     }
 
@@ -1463,81 +2133,12 @@ addFolderBtn.addEventListener("click", async () => {
     folderUnitInput.value = "";
     newFolderForm.classList.add("hidden");
     await loadFolders();
+    await checkEmptyFoldersBanner();
   } catch (err) {
     console.error("addFolderBtn click error:", err);
-    statusText.textContent = `Folder add nahi ho paaya: ${err.message}`;
+    statusText.textContent = `Could not add folder: ${err.message}`;
   }
 });
-
-function renderSavedNotesList(notes) {
-  try {
-    notesCountBadge.textContent = String(notes.length);
-    if (!notes.length) {
-      savedNotesList.innerHTML = `<div class="sidebar-empty">Koi saved note nahi mila.</div>`;
-      return;
-    }
-
-    savedNotesList.innerHTML = notes
-      .map((n) => {
-        const isActive = activeSidebarNoteId === n.id;
-        const dateStr = n.updated_at ? new Date(n.updated_at).toLocaleDateString() : "";
-        const badgeInfo = getSourceBadgeInfo(n.source_type);
-        return `
-          <div class="saved-note-item ${isActive ? "active" : ""}" data-note-id="${n.id}">
-            <div class="saved-note-top">
-              <div class="saved-note-title">${badgeInfo.icon} ${escapeHtml(n.title || "Untitled Note")}</div>
-              <button type="button" class="btn-delete-note" data-delete-id="${n.id}" title="Delete Note">🗑️</button>
-            </div>
-            <div class="saved-note-meta">
-              <span class="saved-note-tag">${escapeHtml(badgeInfo.label)} • ${escapeHtml(n.subject)} • ${escapeHtml(n.unit)}</span>
-              <span>${escapeHtml(dateStr)}</span>
-            </div>
-          </div>
-        `;
-      })
-      .join("");
-
-    savedNotesList.querySelectorAll(".saved-note-item").forEach((item) => {
-      item.addEventListener("click", (e) => {
-        try {
-          if (e.target && e.target.closest(".btn-delete-note")) return;
-          const id = Number(item.getAttribute("data-note-id"));
-          if (id) openSavedNote(id);
-        } catch (err) {
-          console.error("Saved note item click error:", err);
-        }
-      });
-    });
-
-    savedNotesList.querySelectorAll(".btn-delete-note").forEach((btn) => {
-      btn.addEventListener("click", async (e) => {
-        try {
-          e.stopPropagation();
-          const id = Number(btn.getAttribute("data-delete-id"));
-          if (!id) return;
-          if (!confirm("Kya aap is saved note ko delete karna chahte hain?")) return;
-
-          const res = await fetch(`${API_BASE}/notes/${id}`, { method: "DELETE" });
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          const data = await res.json();
-          if (data.status === "error") throw new Error(data.message);
-
-          if (savedNoteState.noteId === id) {
-            savedNoteState = createEmptySavedNoteState();
-            showExtractorView();
-          }
-          await loadFolders();
-          await loadSavedNotes();
-        } catch (err) {
-          console.error("Delete note error:", err);
-          statusText.textContent = `Delete fail hua: ${err.message}`;
-        }
-      });
-    });
-  } catch (err) {
-    console.error("renderSavedNotesList error:", err);
-  }
-}
 
 async function loadSavedNotes() {
   try {
@@ -1562,11 +2163,22 @@ async function loadSavedNotes() {
 
 async function openSavedNote(noteId) {
   try {
+    if (isExtracting) {
+      if (!confirm("Extraction is still running. Switch notes and stop the current extraction?")) {
+        return;
+      }
+      try {
+        if (activeStreamAbortController) activeStreamAbortController.abort();
+        if (activeAbortController) activeAbortController.abort();
+      } catch (_) {}
+      isExtracting = false;
+    }
+
     const res = await fetch(`${API_BASE}/notes/${noteId}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     if (data.status === "error" || !data.note) {
-      throw new Error(data.message || "Note load nahi ho paaya");
+      throw new Error(data.message || "Could not load note");
     }
 
     const note = data.note;
@@ -1616,9 +2228,15 @@ async function openSavedNote(noteId) {
 
     savedNoteState = {
       noteId: note.id,
+      title: note.title || "Untitled Note",
+      subject: note.subject || "General",
+      unit: note.unit || "Unit 1",
       sourceType: note.source_type || "image",
       sourceRef: note.source_ref || "",
       updatedAt: note.updated_at || "",
+      isPartial: Boolean(note.is_partial),
+      completedChunks: Number(note.completed_chunks || 0),
+      totalChunks: Number(note.total_chunks || 0),
       activeMode: defaultMode,
       exact: {
         notesHtml: markReadonlyTimestamps(resolveStaticMediaUrls(restoredExactHtml)) || DEFAULT_EMPTY_NOTES.savedExact,
@@ -1653,20 +2271,53 @@ async function openSavedNote(noteId) {
       : "";
     savedNoteStatusText.textContent = "";
 
+    // Partial-note pill, banner, and Re-extract button
+    if (savedNotePartialPill) {
+      if (savedNoteState.isPartial) {
+        const partsInfo =
+          savedNoteState.totalChunks > 0
+            ? ` (${savedNoteState.completedChunks} / ${savedNoteState.totalChunks} parts saved)`
+            : "";
+        savedNotePartialPill.textContent = `Partial note${partsInfo}`;
+        savedNotePartialPill.classList.remove("hidden");
+      } else {
+        savedNotePartialPill.classList.add("hidden");
+      }
+    }
+    if (savedPartialBanner && savedPartialBody) {
+      if (savedNoteState.isPartial) {
+        if (savedNoteState.sourceType === "youtube") {
+          savedPartialBody.textContent =
+            "This note was saved before extraction finished. You can re-run extraction to update it with the full content.";
+        } else {
+          const refLabel = savedNoteState.sourceRef || "the original file";
+          savedPartialBody.textContent =
+            `This note was saved before extraction finished. Re-select "${refLabel}" to generate the full version and update this note.`;
+        }
+        savedPartialBanner.classList.remove("hidden");
+      } else {
+        savedPartialBanner.classList.add("hidden");
+      }
+    }
+    if (reextractSavedNoteBtn) {
+      reextractSavedNoteBtn.classList.toggle("hidden", !savedNoteState.sourceRef);
+    }
+
     markSavedTabReady("exact", hasExact);
     markSavedTabReady("mindmap", hasMindmap);
 
-    savedModeTabs.forEach((tab) => {
-      const isMatch = tab.getAttribute("data-saved-mode") === defaultMode;
-      tab.classList.toggle("active", isMatch);
-    });
-
     showSavedNoteView();
     renderSavedNoteTab(defaultMode);
+    expandNoteAncestors(note);
+    if (typeof resetRevisionScope === "function") {
+      resetRevisionScope("saved", note.id);
+      switchRevisionTab("saved", "notes");
+      fetchNoteRevision("saved", note.id);
+    }
     await loadSavedNotes();
   } catch (err) {
     console.error("openSavedNote error:", err);
-    statusText.textContent = `Note open karne mein error: ${err.message}`;
+    statusText.textContent = `Error opening note: ${err.message}`;
   }
 }
 
@@ -1683,7 +2334,17 @@ if (newNoteBtn) {
       setStepProgress(null);
       resetStreamProgressStrip();
       setDraftStatus(null);
+      hideSaveChoiceBanner();
+      clearReextractTarget();
       currentDraft = null;
+      lastSavedExtractorNoteId = null;
+      linkedSavedNoteId = null;
+      linkedSavedNoteMeta = null;
+      streamProgressMeta = { isPartial: false, completedChunks: 0, totalChunks: 0 };
+      if (typeof resetRevisionScope === "function") {
+        resetRevisionScope("extractor", null);
+        switchRevisionTab("extractor", "notes");
+      }
       if (selectedFileCard) selectedFileCard.classList.add("hidden");
       if (selectedMediaPreview) {
         selectedMediaPreview.innerHTML = "";
@@ -1728,93 +2389,382 @@ searchNotesInput.addEventListener("input", () => {
   }
 });
 
-// Extractor Save Button (saves draft to vidyasetuai.db via POST /notes only when clicked)
+function buildExtractorNotePayload() {
+  saveCurrentTabNotes();
+  autoSuggestTitle();
+
+  const title = (noteTitleInput ? noteTitleInput.value.trim() : "") || "Untitled Note";
+  const subject = (noteSubjectInput ? noteSubjectInput.value.trim() : "") || "General";
+  const unit = (noteUnitInput ? noteUnitInput.value.trim() : "") || "Unit 1";
+
+  const hasFiles = selectedUploadFiles.length > 0 || (notesInput && notesInput.files && notesInput.files.length > 0);
+  const activeFiles = selectedUploadFiles.length > 0 ? selectedUploadFiles : (notesInput && notesInput.files ? Array.from(notesInput.files) : []);
+  const isYtSource = activeSourceMeta.sourceType === "youtube" || activeInputSource === "youtube";
+  const fileNames = isYtSource
+    ? (activeSourceMeta.sourceRef || currentYoutubeMeta.url || (youtubeUrlInput ? youtubeUrlInput.value.trim() : ""))
+    : hasFiles
+    ? activeFiles.map((f) => f.name).join(", ")
+    : activeSourceMeta.sourceRef || "";
+  const firstFileCat = hasFiles ? (EXT_CATEGORY_MAP[getFileExtension(activeFiles[0].name)] || "image") : "image";
+  const detectedSourceType = isYtSource
+    ? "youtube"
+    : hasFiles
+    ? firstFileCat
+    : (activeSourceMeta.sourceType || "image");
+
+  const exactHtmlToSave =
+    extractorState.exact.hasContent &&
+    extractorState.exact.notesHtml &&
+    !extractorState.exact.notesHtml.includes("empty-state")
+      ? extractorState.exact.notesHtml
+      : "";
+  const mindmapHtmlToSave =
+    extractorState.mindmap.hasContent &&
+    extractorState.mindmap.notesHtml &&
+    !extractorState.mindmap.notesHtml.includes("empty-state")
+      ? extractorState.mindmap.notesHtml
+      : "";
+  const mindmapJsonToSave = extractorState.mindmap.mindmapData
+    ? JSON.stringify(extractorState.mindmap.mindmapData)
+    : "";
+
+  return {
+    title,
+    subject,
+    unit,
+    source_type: detectedSourceType,
+    source_ref: fileNames,
+    exact_html: exactHtmlToSave,
+    exact_diagrams: Array.isArray(extractorState.exact.diagrams) ? extractorState.exact.diagrams : [],
+    mindmap_html: mindmapHtmlToSave,
+    mindmap_json: mindmapJsonToSave,
+    mindmap_data: extractorState.mindmap.mindmapData || null,
+    is_partial: isExtracting || Boolean(streamProgressMeta.isPartial),
+    completed_chunks: Number(streamProgressMeta.completedChunks || 0),
+    total_chunks: Number(streamProgressMeta.totalChunks || 0),
+  };
+}
+
+function setSaveButtonsDisabled(disabled) {
+  try {
+    if (saveNoteBtn) saveNoteBtn.disabled = disabled;
+    if (btnUpdateExistingNote) btnUpdateExistingNote.disabled = disabled;
+    if (btnSaveAsNewNote) btnSaveAsNewNote.disabled = disabled;
+  } catch (err) {
+    console.error("setSaveButtonsDisabled error:", err);
+  }
+}
+
+async function performSaveAsNewNote() {
+  if (isSavingDraft) return;
+  try {
+    const payload = buildExtractorNotePayload();
+    if (!payload.exact_html && !payload.mindmap_html && !payload.mindmap_json) {
+      if (statusText) statusText.textContent = "Please generate notes first before saving.";
+      return;
+    }
+
+    isSavingDraft = true;
+    setSaveButtonsDisabled(true);
+    if (saveNoteBtn) saveNoteBtn.textContent = "Saving...";
+
+    const res = await fetch(`${API_BASE}/notes`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (data.status === "error") throw new Error(data.message || "Save failed");
+
+    const newId = Number(data.id);
+    linkedSavedNoteId = newId || null;
+    linkedSavedNoteMeta = newId ? { id: newId, title: payload.title, updated_at: new Date().toISOString() } : null;
+    lastSavedExtractorNoteId = newId || null;
+
+    hideSaveChoiceBanner();
+    if (isExtracting) {
+      setDraftStatus("saving_progress");
+      if (statusText) statusText.textContent = "Partial snapshot saved — extraction is still running...";
+      showToast("Partial note saved. Extraction continues in the background.");
+    } else {
+      clearReextractTarget();
+      setDraftStatus("saved");
+      if (statusText) statusText.textContent = "Note saved to library!";
+      showToast("Saved as a new note.");
+    }
+
+    await loadFolders();
+    await loadSavedNotes();
+    if (newId && typeof revisionState !== "undefined" && revisionState.extractor) {
+      revisionState.extractor.noteId = newId;
+      if (pendingRevisionTabAfterSave) {
+        const nextTab = pendingRevisionTabAfterSave;
+        pendingRevisionTabAfterSave = null;
+        await switchRevisionTab("extractor", nextTab);
+      } else {
+        fetchNoteRevision("extractor", newId);
+      }
+    }
+  } catch (err) {
+    console.error("performSaveAsNewNote error:", err);
+    if (statusText) statusText.textContent = `Save failed: ${err.message}`;
+    setSaveButtonsDisabled(false);
+    if (saveNoteBtn) saveNoteBtn.textContent = "💾 Save to Notes";
+  } finally {
+    isSavingDraft = false;
+    if (btnUpdateExistingNote) btnUpdateExistingNote.disabled = false;
+    if (btnSaveAsNewNote) btnSaveAsNewNote.disabled = false;
+  }
+}
+
+async function performUpdateExistingNote() {
+  if (isSavingDraft || !linkedSavedNoteId) return;
+  try {
+    const payload = buildExtractorNotePayload();
+    if (!payload.exact_html && !payload.mindmap_html && !payload.mindmap_json) {
+      if (statusText) statusText.textContent = "Please generate notes first before saving.";
+      return;
+    }
+
+    isSavingDraft = true;
+    setSaveButtonsDisabled(true);
+    if (btnUpdateExistingNote) btnUpdateExistingNote.textContent = "Updating...";
+    if (saveNoteBtn) saveNoteBtn.textContent = "Updating...";
+
+    const res = await fetch(`${API_BASE}/notes/${linkedSavedNoteId}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+
+    if (res.status === 404) {
+      linkedSavedNoteId = null;
+      linkedSavedNoteMeta = null;
+      showSaveChoiceBanner("404");
+      setDraftStatus("unsaved");
+      showToast("Saved note was not found — save as a new note instead.");
+      return;
+    }
+
+    const data = await res.json();
+    if (!res.ok || data.status === "error") throw new Error(data.message || `HTTP ${res.status}`);
+
+    lastSavedExtractorNoteId = linkedSavedNoteId;
+    hideSaveChoiceBanner();
+    if (isExtracting) {
+      setDraftStatus("saving_progress");
+      if (statusText) statusText.textContent = "Partial snapshot updated — extraction is still running...";
+      showToast("Partial note updated. Extraction continues in the background.");
+    } else {
+      clearReextractTarget();
+      setDraftStatus("saved");
+      if (statusText) statusText.textContent = "Note updated in library!";
+      showToast(
+        data.has_revision_tools
+          ? "Note updated. Regenerate Summary, Flashcards, or Cheat Sheet to include the new content."
+          : "Note updated successfully."
+      );
+    }
+
+    await loadFolders();
+    await loadSavedNotes();
+  } catch (err) {
+    console.error("performUpdateExistingNote error:", err);
+    if (statusText) statusText.textContent = `Update failed: ${err.message}`;
+    setSaveButtonsDisabled(false);
+    if (saveNoteBtn) saveNoteBtn.textContent = "💾 Save Changes";
+  } finally {
+    isSavingDraft = false;
+    if (btnUpdateExistingNote) {
+      btnUpdateExistingNote.disabled = false;
+      btnUpdateExistingNote.textContent = "Update Existing Note";
+    }
+    if (btnSaveAsNewNote) btnSaveAsNewNote.disabled = false;
+  }
+}
+
+async function checkDuplicateSourceMatch(sourceType, sourceRef) {
+  try {
+    const cleanRef = (sourceRef || "").trim();
+    if (!cleanRef) return null;
+    const params = new URLSearchParams({
+      source_type: sourceType || "",
+      source_ref: cleanRef,
+    });
+    const res = await fetch(`${API_BASE}/notes-lookup?${params.toString()}`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    return data && data.match ? data.match : null;
+  } catch (err) {
+    console.error("checkDuplicateSourceMatch error:", err);
+    return null;
+  }
+}
+
+if (btnUpdateExistingNote) {
+  btnUpdateExistingNote.addEventListener("click", () => {
+    try {
+      performUpdateExistingNote();
+    } catch (err) {
+      console.error("btnUpdateExistingNote click error:", err);
+    }
+  });
+}
+
+if (btnSaveAsNewNote) {
+  btnSaveAsNewNote.addEventListener("click", () => {
+    try {
+      performSaveAsNewNote();
+    } catch (err) {
+      console.error("btnSaveAsNewNote click error:", err);
+    }
+  });
+}
+
+function clearReextractTarget() {
+  try {
+    pendingReextractNote = null;
+    if (reextractTargetBanner) reextractTargetBanner.classList.add("hidden");
+    if (reextractTargetTitle) reextractTargetTitle.textContent = "";
+    if (reextractTargetHint) reextractTargetHint.textContent = "";
+  } catch (err) {
+    console.error("clearReextractTarget error:", err);
+  }
+}
+
+async function startReextractForSavedNote() {
+  try {
+    if (!savedNoteState || !savedNoteState.noteId) return;
+    const targetInfo = {
+      id: savedNoteState.noteId,
+      title: (savedNoteTitle && savedNoteTitle.value.trim()) || savedNoteState.title || "Untitled Note",
+      subject: (savedNoteSubject && savedNoteSubject.value.trim()) || savedNoteState.subject || "General",
+      unit: (savedNoteUnit && savedNoteUnit.value.trim()) || savedNoteState.unit || "Unit 1",
+      sourceType: savedNoteState.sourceType || "image",
+      sourceRef: savedNoteState.sourceRef || "",
+      updatedAt: savedNoteState.updatedAt || "",
+    };
+
+    pendingReextractNote = targetInfo;
+    linkedSavedNoteId = targetInfo.id;
+    linkedSavedNoteMeta = {
+      id: targetInfo.id,
+      title: targetInfo.title,
+      updated_at: targetInfo.updatedAt,
+    };
+
+    if (noteTitleInput) noteTitleInput.value = targetInfo.title;
+    if (noteSubjectInput) noteSubjectInput.value = targetInfo.subject;
+    if (noteUnitInput) noteUnitInput.value = targetInfo.unit;
+
+    showExtractorView();
+
+    if (reextractTargetBanner && reextractTargetTitle && reextractTargetHint) {
+      reextractTargetTitle.textContent = `Updating: "${targetInfo.title}"`;
+      reextractTargetHint.textContent =
+        targetInfo.sourceType === "youtube"
+          ? `YouTube source: ${targetInfo.sourceRef}`
+          : `Please select "${targetInfo.sourceRef || "the original file"}" below to generate the full version.`;
+      reextractTargetBanner.classList.remove("hidden");
+    }
+
+    if (targetInfo.sourceType === "youtube" && targetInfo.sourceRef) {
+      setMediaCategory("video");
+      if (youtubeSourcePanel) youtubeSourcePanel.classList.remove("hidden");
+      activeInputSource = "youtube";
+      if (youtubeUrlInput) youtubeUrlInput.value = targetInfo.sourceRef;
+      await fetchYoutubeInfo();
+      if (confirm(`Re-extract full notes from this YouTube video to update "${targetInfo.title}"?`)) {
+        if (extractBtn) extractBtn.click();
+      }
+    } else {
+      setMediaCategory("all");
+      if (youtubeSourcePanel) youtubeSourcePanel.classList.add("hidden");
+      activeInputSource = "file";
+      if (universalDropzone) {
+        universalDropzone.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+      if (notesInput) {
+        notesInput.click();
+      }
+    }
+  } catch (err) {
+    console.error("startReextractForSavedNote error:", err);
+  }
+}
+
+if (completeSavedNoteBtn) {
+  completeSavedNoteBtn.addEventListener("click", () => {
+    try {
+      startReextractForSavedNote();
+    } catch (err) {
+      console.error("completeSavedNoteBtn click error:", err);
+    }
+  });
+}
+
+if (reextractSavedNoteBtn) {
+  reextractSavedNoteBtn.addEventListener("click", () => {
+    try {
+      startReextractForSavedNote();
+    } catch (err) {
+      console.error("reextractSavedNoteBtn click error:", err);
+    }
+  });
+}
+
+if (cancelReextractBtn) {
+  cancelReextractBtn.addEventListener("click", () => {
+    try {
+      clearReextractTarget();
+      linkedSavedNoteId = null;
+      linkedSavedNoteMeta = null;
+      hideSaveChoiceBanner();
+    } catch (err) {
+      console.error("cancelReextractBtn click error:", err);
+    }
+  });
+}
+
+if (btnKeepSavedVersion) {
+  btnKeepSavedVersion.addEventListener("click", () => {
+    try {
+      if (saveChoiceBanner) saveChoiceBanner.classList.add("hidden");
+    } catch (err) {
+      console.error("btnKeepSavedVersion click error:", err);
+    }
+  });
+}
+
+// Extractor Save Button (explicit user action: handles Scenario A updates, Scenario B duplicate check, or new save)
 if (saveNoteBtn) {
   saveNoteBtn.addEventListener("click", async () => {
     if (isSavingDraft || isCurrentDraftSaved) return;
     try {
-      saveCurrentTabNotes();
-      autoSuggestTitle();
-
-      const title = (noteTitleInput ? noteTitleInput.value.trim() : "") || "Untitled Note";
-      const subject = (noteSubjectInput ? noteSubjectInput.value.trim() : "") || "General";
-      const unit = (noteUnitInput ? noteUnitInput.value.trim() : "") || "Unit 1";
-
-      const hasFiles = selectedUploadFiles.length > 0 || (notesInput && notesInput.files && notesInput.files.length > 0);
-      const activeFiles = selectedUploadFiles.length > 0 ? selectedUploadFiles : (notesInput && notesInput.files ? Array.from(notesInput.files) : []);
-      const isYtSource = activeSourceMeta.sourceType === "youtube" || activeInputSource === "youtube";
-      const fileNames = isYtSource
-        ? (activeSourceMeta.sourceRef || currentYoutubeMeta.url || (youtubeUrlInput ? youtubeUrlInput.value.trim() : ""))
-        : hasFiles
-        ? activeFiles.map((f) => f.name).join(", ")
-        : activeSourceMeta.sourceRef || "";
-      const firstFileCat = hasFiles ? (EXT_CATEGORY_MAP[getFileExtension(activeFiles[0].name)] || "image") : "image";
-      const detectedSourceType = isYtSource
-        ? "youtube"
-        : hasFiles
-        ? firstFileCat
-        : (activeSourceMeta.sourceType || "image");
-
-      const exactHtmlToSave =
-        extractorState.exact.hasContent &&
-        extractorState.exact.notesHtml &&
-        !extractorState.exact.notesHtml.includes("empty-state")
-          ? extractorState.exact.notesHtml
-          : "";
-      const mindmapHtmlToSave =
-        extractorState.mindmap.hasContent &&
-        extractorState.mindmap.notesHtml &&
-        !extractorState.mindmap.notesHtml.includes("empty-state")
-          ? extractorState.mindmap.notesHtml
-          : "";
-      const mindmapJsonToSave = extractorState.mindmap.mindmapData
-        ? JSON.stringify(extractorState.mindmap.mindmapData)
-        : "";
-
-      if (!exactHtmlToSave && !mindmapHtmlToSave && !mindmapJsonToSave) {
-        if (statusText) statusText.textContent = "Save karne ke liye pehle notes generate karein.";
+      const payload = buildExtractorNotePayload();
+      if (!payload.exact_html && !payload.mindmap_html && !payload.mindmap_json) {
+        if (statusText) statusText.textContent = "Please generate notes first before saving.";
         return;
       }
 
-      const payload = {
-        title,
-        subject,
-        unit,
-        source_type: detectedSourceType,
-        source_ref: fileNames,
-        exact_html: exactHtmlToSave,
-        exact_diagrams: Array.isArray(extractorState.exact.diagrams) ? extractorState.exact.diagrams : [],
-        mindmap_html: mindmapHtmlToSave,
-        mindmap_json: mindmapJsonToSave,
-        mindmap_data: extractorState.mindmap.mindmapData || null,
-      };
+      if (linkedSavedNoteId) {
+        showSaveChoiceBanner(saveChoiceScenario || "A", linkedSavedNoteMeta);
+        return;
+      }
 
-      isSavingDraft = true;
-      saveNoteBtn.disabled = true;
-      saveNoteBtn.textContent = "Saving...";
-      const res = await fetch(`${API_BASE}/notes`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const match = await checkDuplicateSourceMatch(payload.source_type, payload.source_ref);
+      if (match && match.id) {
+        linkedSavedNoteId = Number(match.id);
+        linkedSavedNoteMeta = match;
+        showSaveChoiceBanner("B", match);
+        return;
+      }
 
-      const data = await res.json();
-      if (data.status === "error") throw new Error(data.message || "Save failed");
-
-      setDraftStatus("saved");
-      if (statusText) statusText.textContent = "Note saved to library!";
-      await loadFolders();
-      await loadSavedNotes();
+      await performSaveAsNewNote();
     } catch (err) {
       console.error("saveNoteBtn click error:", err);
-      if (statusText) statusText.textContent = `Save fail hua: ${err.message}`;
-      if (saveNoteBtn) {
-        saveNoteBtn.disabled = false;
-        saveNoteBtn.textContent = "💾 Save to Notes";
-      }
-    } finally {
-      isSavingDraft = false;
+      if (statusText) statusText.textContent = `Save failed: ${err.message}`;
     }
   });
 }
@@ -1875,7 +2825,7 @@ updateSavedNoteBtn.addEventListener("click", async () => {
     await loadSavedNotes();
   } catch (err) {
     console.error("updateSavedNoteBtn click error:", err);
-    savedNoteStatusText.textContent = `Update fail hua: ${err.message}`;
+    savedNoteStatusText.textContent = `Update failed: ${err.message}`;
   } finally {
     updateSavedNoteBtn.disabled = false;
   }
@@ -1885,7 +2835,7 @@ updateSavedNoteBtn.addEventListener("click", async () => {
 deleteSavedNoteBtn.addEventListener("click", async () => {
   try {
     if (!savedNoteState.noteId) return;
-    if (!confirm("Kya aap is saved note ko delete karna chahte hain?")) return;
+    if (!confirm("Are you sure you want to delete this saved note?")) return;
 
     deleteSavedNoteBtn.disabled = true;
     const res = await fetch(`${API_BASE}/notes/${savedNoteState.noteId}`, { method: "DELETE" });
@@ -1897,9 +2847,14 @@ deleteSavedNoteBtn.addEventListener("click", async () => {
     showExtractorView();
     await loadFolders();
     await loadSavedNotes();
+    if (data.emptied_folder) {
+      promptSingleEmptyFolder(data.emptied_folder);
+    } else {
+      await checkEmptyFoldersBanner();
+    }
   } catch (err) {
     console.error("deleteSavedNoteBtn click error:", err);
-    savedNoteStatusText.textContent = `Delete fail hua: ${err.message}`;
+    savedNoteStatusText.textContent = `Delete failed: ${err.message}`;
   } finally {
     deleteSavedNoteBtn.disabled = false;
   }
@@ -1974,7 +2929,7 @@ window.addEventListener("beforeprint", () => {
 
 window.addEventListener("afterprint", () => {
   try {
-    document.body.classList.remove("printing-saved", "printing-extractor");
+    document.body.classList.remove("printing-saved", "printing-extractor", "printing-cheatsheet", "printing-summary-mindmap");
   } catch (err) {
     console.error("afterprint error:", err);
   }
@@ -2010,6 +2965,11 @@ function setMediaCategory(categoryKey) {
 function clearSelectedUpload() {
   try {
     selectedUploadFiles = [];
+    if (!pendingReextractNote) {
+      linkedSavedNoteId = null;
+      linkedSavedNoteMeta = null;
+      hideSaveChoiceBanner();
+    }
     if (notesInput) notesInput.value = "";
     revokeSelectedPreviewUrl();
     showUploadWarning("");
@@ -2054,6 +3014,11 @@ async function handleSelectedFiles(fileList) {
     }
 
     selectedUploadFiles = validFiles;
+    if (!pendingReextractNote) {
+      linkedSavedNoteId = null;
+      linkedSavedNoteMeta = null;
+      hideSaveChoiceBanner();
+    }
     activeInputSource = "file";
     if (youtubeSourcePanel) youtubeSourcePanel.classList.add("hidden");
 
@@ -2097,7 +3062,7 @@ async function handleSelectedFiles(fileList) {
 
     // PDF page-range check
     if (validFiles.length === 1 && detectedCat === "pdf") {
-      if (pdfInfoBadge) pdfInfoBadge.textContent = "⏳ PDF pages check ho rahe hain...";
+      if (pdfInfoBadge) pdfInfoBadge.textContent = "⏳ Checking PDF pages...";
       if (pdfRangeBar) pdfRangeBar.classList.remove("hidden");
 
       const fd = new FormData();
@@ -2342,7 +3307,7 @@ async function fetchYoutubeInfo() {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
     const data = await res.json();
-    if (data.status === "error") throw new Error(data.message || "YouTube preview fail hua");
+    if (data.status === "error") throw new Error(data.message || "YouTube preview failed");
 
     currentYoutubeMeta = {
       url: data.canonical_url || url,
@@ -2420,6 +3385,18 @@ youtubeUrlInput.addEventListener("input", () => {
 extractBtn.addEventListener("click", async () => {
   try {
     setDraftStatus(null);
+    hideSaveChoiceBanner();
+    lastSavedExtractorNoteId = pendingReextractNote ? pendingReextractNote.id : null;
+    linkedSavedNoteId = pendingReextractNote ? pendingReextractNote.id : null;
+    linkedSavedNoteMeta = pendingReextractNote
+      ? { id: pendingReextractNote.id, title: pendingReextractNote.title, updated_at: pendingReextractNote.updatedAt }
+      : null;
+    streamProgressMeta = { isPartial: false, completedChunks: 0, totalChunks: 0 };
+    isExtracting = true;
+    if (typeof resetRevisionScope === "function") {
+      resetRevisionScope("extractor", null);
+      switchRevisionTab("extractor", "notes");
+    }
     const targetMode = selectedMode;
     const targetState = extractorState[targetMode];
     const startTime = Date.now();
@@ -2451,7 +3428,7 @@ extractBtn.addEventListener("click", async () => {
     if (activeInputSource === "youtube") {
       const ytUrl = youtubeUrlInput.value.trim();
       if (!ytUrl) {
-        statusText.textContent = "Pehle ek valid YouTube lecture URL paste karein.";
+        statusText.textContent = "Please paste a valid YouTube lecture URL first.";
         return;
       }
 
@@ -2484,9 +3461,9 @@ extractBtn.addEventListener("click", async () => {
         setTargetStatus(
           isDirectWatchLikely
             ? "No captions — Gemini is watching the video directly (~15–25s)..."
-            : "YouTube transcript se detailed lecture notes ban rahe hain..."
+            : "Generating detailed lecture notes from YouTube transcript..."
         );
-        setTargetNotes('<div class="loading">YouTube lecture analyze ho raha hai...</div>', false);
+        setTargetNotes('<div class="loading">Analyzing YouTube lecture...</div>', false);
 
         try {
           const res = await fetch(`${API_BASE}/youtube-extract-text`, {
@@ -2506,7 +3483,7 @@ extractBtn.addEventListener("click", async () => {
           if (data.extraction_method) usedMethod = data.extraction_method;
 
           if (data.status === "error") {
-            setTargetNotes(data.content_html || '<div class="error-state">YouTube notes generation fail hua.</div>', false);
+            setTargetNotes(data.content_html || '<div class="error-state">YouTube notes generation failed.</div>', false);
             if (data.suggest_manual || (data.message && data.message.toLowerCase().includes("caption"))) {
               ytManualTranscriptBox.classList.remove("hidden");
             }
@@ -2523,7 +3500,7 @@ extractBtn.addEventListener("click", async () => {
           }
         } catch (err) {
           console.error("YouTube exact extraction error:", err);
-          setTargetNotes(`<div class="error-state">YouTube notes load nahi ho paaye: ${escapeHtml(err.message)}</div>`, false);
+          setTargetNotes(`<div class="error-state">Could not load YouTube notes: ${escapeHtml(err.message)}</div>`, false);
         }
 
         const totalSec = ((Date.now() - startTime) / 1000).toFixed(1);
@@ -2537,18 +3514,18 @@ extractBtn.addEventListener("click", async () => {
         setTargetStatus(
           isDirectWatchLikely
             ? "No captions — Gemini is watching the video directly (~15–25s)..."
-            : "YouTube lecture se revision sheet aur mindmap ban raha hai..."
+            : "Generating revision notes and mindmap from YouTube lecture..."
         );
         if (selectedMode === "mindmap") {
           visualSlot.classList.remove("hidden");
           visualSlot.innerHTML = `
             <div class="visual-loader">
-              ⏳ YouTube Mindmap ban raha hai...
-              <span>Tab tak niche revision notes kuch hi seconds mein load ho jayenge</span>
+              ⏳ Generating YouTube mindmap...
+              <span>Your revision notes will load below in a few seconds</span>
             </div>
           `;
         }
-        setTargetNotes('<div class="loading">YouTube lecture analyze ho raha hai...</div>', false);
+        setTargetNotes('<div class="loading">Analyzing YouTube lecture...</div>', false);
 
         const ytTextPromise = (async () => {
           try {
@@ -2569,7 +3546,7 @@ extractBtn.addEventListener("click", async () => {
             if (data.extraction_method) usedMethod = data.extraction_method;
 
             if (data.status === "error") {
-              setTargetNotes(data.content_html || '<div class="error-state">YouTube notes fail hua.</div>', false);
+              setTargetNotes(data.content_html || '<div class="error-state">YouTube notes failed.</div>', false);
               if (data.suggest_manual) ytManualTranscriptBox.classList.remove("hidden");
             } else {
               if (data.canonical_url) {
@@ -2584,11 +3561,11 @@ extractBtn.addEventListener("click", async () => {
             }
 
             if (!visualDone) {
-              setTargetStatus(`Revision notes ready (${textSec}s)! Mindmap background mein ban raha hai...`);
+              setTargetStatus(`Revision notes ready (${textSec}s)! Building mindmap in the background...`);
             }
           } catch (err) {
             console.error("YouTube mindmap text error:", err);
-            setTargetNotes(`<div class="error-state">YouTube notes load nahi ho paaye: ${escapeHtml(err.message)}</div>`, false);
+            setTargetNotes(`<div class="error-state">Could not load YouTube notes: ${escapeHtml(err.message)}</div>`, false);
           }
         })();
 
@@ -2613,7 +3590,7 @@ extractBtn.addEventListener("click", async () => {
 
             if (data.status === "error") {
               if (data.suggest_manual) ytManualTranscriptBox.classList.remove("hidden");
-              const errHtml = `<div class="visual-error">Mindmap generate nahi ho paaya: ${escapeHtml(data.message)}</div>`;
+              const errHtml = `<div class="visual-error">Could not generate mindmap: ${escapeHtml(data.message)}</div>`;
               targetState.hasVisual = true;
               targetState.mindmapData = null;
               targetState.visualHtml = errHtml;
@@ -2637,7 +3614,7 @@ extractBtn.addEventListener("click", async () => {
           } catch (err) {
             visualDone = true;
             console.error("YouTube mindmap visual error:", err);
-            const errHtml = `<div class="visual-error">Mindmap load nahi ho paaya: ${escapeHtml(err.message)}</div>`;
+            const errHtml = `<div class="visual-error">Could not load mindmap: ${escapeHtml(err.message)}</div>`;
             targetState.hasVisual = true;
             targetState.mindmapData = null;
             targetState.visualHtml = errHtml;
@@ -2664,7 +3641,7 @@ extractBtn.addEventListener("click", async () => {
       ? selectedUploadFiles
       : (notesInput && notesInput.files ? Array.from(notesInput.files) : []);
     if (!files || files.length === 0) {
-      statusText.textContent = "Pehle kam se kam ek file select ya drop karein.";
+      statusText.textContent = "Please select or drop at least one file first.";
       return;
     }
 
@@ -2742,6 +3719,8 @@ extractBtn.addEventListener("click", async () => {
             if (ev.message) setTargetStatus(ev.message);
           } else if (ev.type === "meta") {
             streamTotalChunks = Math.max(1, Number(ev.total_chunks || 1));
+            streamProgressMeta.totalChunks = streamTotalChunks;
+            streamProgressMeta.isPartial = streamTotalChunks > 1;
             currentDraft.title = ev.title || currentDraft.title;
             currentDraft.source_type = ev.source_type || currentDraft.source_type;
             currentDraft.source_ref = ev.source_ref || currentDraft.source_ref;
@@ -2802,8 +3781,16 @@ extractBtn.addEventListener("click", async () => {
             }
 
             streamCompletedCount += 1;
+            streamProgressMeta.completedChunks = streamCompletedCount;
+            streamProgressMeta.totalChunks = cTotal;
+            streamProgressMeta.isPartial = streamCompletedCount < cTotal;
             const pct = Math.min(100, Math.round((streamCompletedCount / cTotal) * 100));
             if (streamProgressFill) streamProgressFill.style.width = `${pct}%`;
+            if (linkedSavedNoteId && !pendingReextractNote) {
+              setDraftStatus("updates");
+            } else if (!linkedSavedNoteId && !isCurrentDraftSaved) {
+              setDraftStatus("unsaved");
+            }
           } else if (ev.type === "chunk_error") {
             if (!hasAppendedChunk) {
               hasAppendedChunk = true;
@@ -2824,6 +3811,10 @@ extractBtn.addEventListener("click", async () => {
             const doneTotal = Math.max(1, Number(ev.total_chunks || streamTotalChunks || 1));
             const doneCompleted = Number(ev.completed_chunks || streamCompletedCount);
             const doneFailed = Number(ev.failed_chunks || 0);
+            streamProgressMeta.completedChunks = doneCompleted;
+            streamProgressMeta.totalChunks = doneTotal;
+            streamProgressMeta.isPartial = Boolean(ev.partial) || doneFailed > 0 || doneCompleted < doneTotal;
+            isExtracting = false;
             if (streamProgressFill) {
               streamProgressFill.style.width = `${Math.min(100, Math.round((doneCompleted / doneTotal) * 100))}%`;
             }
@@ -2839,7 +3830,21 @@ extractBtn.addEventListener("click", async () => {
             setTargetStatus(`${statusSummary} (${totalSec}s${countPart}) — click "Save to Notes" to store in library.`);
             markModeReady(targetMode, targetState.hasContent);
             if (targetState.hasContent) {
-              setDraftStatus("unsaved");
+              if (linkedSavedNoteId) {
+                setDraftStatus("updates");
+                showSaveChoiceBanner("A", linkedSavedNoteMeta);
+              } else {
+                setDraftStatus("unsaved");
+                checkDuplicateSourceMatch(ev.source_type || primaryCategory, ev.source_ref || primaryFile.name)
+                  .then((match) => {
+                    if (match && match.id && !linkedSavedNoteId && !isCurrentDraftSaved) {
+                      linkedSavedNoteId = Number(match.id);
+                      linkedSavedNoteMeta = match;
+                      showSaveChoiceBanner("B", match);
+                    }
+                  })
+                  .catch(() => {});
+              }
             }
           }
         } catch (evErr) {
@@ -2924,6 +3929,8 @@ extractBtn.addEventListener("click", async () => {
         }
       } catch (err) {
         if (err && err.name === "AbortError") {
+          isExtracting = false;
+          streamProgressMeta.isPartial = true;
           if (streamStopBtn) streamStopBtn.classList.add("hidden");
           const partialMsg = hasAppendedChunk
             ? `Stopped by user — ${streamCompletedCount} section(s) kept.`
@@ -2947,6 +3954,7 @@ extractBtn.addEventListener("click", async () => {
           setTargetStatus(`Error: ${err.message}`);
         }
       } finally {
+        isExtracting = false;
         clearStreamStallGuard();
         activeStreamAbortController = null;
       }
@@ -3051,10 +4059,10 @@ extractBtn.addEventListener("click", async () => {
       } else {
         setTargetStatus(
           isPdfUpload
-            ? "PDF pages convert aur read ho rahe hain..."
-            : "Exact notes aur diagrams extract ho rahe hain..."
+            ? "Converting and reading PDF pages..."
+            : "Extracting exact notes and diagrams..."
         );
-        setTargetNotes('<div class="loading">Notes read ho rahe hain...</div>', false);
+        setTargetNotes('<div class="loading">Reading notes...</div>', false);
 
         let diagramCount = 0;
         try {
@@ -3070,7 +4078,7 @@ extractBtn.addEventListener("click", async () => {
           diagramCount = Number(data.diagram_count || 0);
 
           if (data.status === "error") {
-            setTargetNotes(data.content_html || '<div class="error-state">Text extraction fail hua.</div>', false);
+            setTargetNotes(data.content_html || '<div class="error-state">Text extraction failed.</div>', false);
           } else {
             setTargetNotes(data.content_html, true);
             if (selectedMode === "exact") {
@@ -3081,7 +4089,7 @@ extractBtn.addEventListener("click", async () => {
           }
         } catch (err) {
           console.error("Exact single-call extraction error:", err);
-          setTargetNotes(`<div class="error-state">Text load nahi ho paaya: ${escapeHtml(err.message)}</div>`, false);
+          setTargetNotes(`<div class="error-state">Could not load text: ${escapeHtml(err.message)}</div>`, false);
         }
 
         const totalSec = ((Date.now() - startTime) / 1000).toFixed(1);
@@ -3097,19 +4105,19 @@ extractBtn.addEventListener("click", async () => {
 
       setTargetStatus(
         isPdfUpload
-          ? "PDF pages read ho rahe hain (aur mindmap background mein ban raha hai)..."
-          : "Notes extract ho rahe hain (aur mindmap background mein ban raha hai)..."
+          ? "Reading PDF pages (and building mindmap in the background)..."
+          : "Extracting notes (and building mindmap in the background)..."
       );
       if (selectedMode === "mindmap") {
         visualSlot.classList.remove("hidden");
         visualSlot.innerHTML = `
           <div class="visual-loader">
-            ⏳ Visual Mindmap ban raha hai...
-            <span>Tab tak niche notes kuch hi seconds mein load ho jayenge</span>
+            ⏳ Generating visual mindmap...
+            <span>Your notes will load below in a few seconds</span>
           </div>
         `;
       }
-      setTargetNotes('<div class="loading">Notes read ho rahe hain...</div>', false);
+      setTargetNotes('<div class="loading">Reading notes...</div>', false);
 
       const textPromise = (async () => {
         try {
@@ -3127,18 +4135,18 @@ extractBtn.addEventListener("click", async () => {
           }
 
           if (data.status === "error") {
-            setTargetNotes(data.content_html || '<div class="error-state">Text extraction fail hua.</div>', false);
+            setTargetNotes(data.content_html || '<div class="error-state">Text extraction failed.</div>', false);
           } else {
             setTargetNotes(data.content_html, true);
             if (selectedMode === "mindmap") autoSuggestTitle();
           }
 
           if (!visualDone) {
-            setTargetStatus(`Notes ready (${textSec}s)! Visual mindmap background mein ban raha hai...`);
+            setTargetStatus(`Notes ready (${textSec}s)! Building visual mindmap in the background...`);
           }
         } catch (err) {
           console.error("Call 1 (Mindmap Text) error:", err);
-          setTargetNotes(`<div class="error-state">Text load nahi ho paaya: ${escapeHtml(err.message)}</div>`, false);
+          setTargetNotes(`<div class="error-state">Could not load text: ${escapeHtml(err.message)}</div>`, false);
         }
       })();
 
@@ -3155,7 +4163,7 @@ extractBtn.addEventListener("click", async () => {
           visualDone = true;
 
           if (data.status === "error") {
-            const errHtml = `<div class="visual-error">Visual generate nahi ho paaya: ${escapeHtml(data.message)}</div>`;
+            const errHtml = `<div class="visual-error">Could not generate visual: ${escapeHtml(data.message)}</div>`;
             targetState.hasVisual = true;
             targetState.mindmapData = null;
             targetState.visualHtml = errHtml;
@@ -3190,7 +4198,7 @@ extractBtn.addEventListener("click", async () => {
         } catch (err) {
           visualDone = true;
           console.error("Call 2 (Mindmap Visual) error:", err);
-          const errHtml = `<div class="visual-error">Visual load nahi ho paaya: ${escapeHtml(err.message)}</div>`;
+          const errHtml = `<div class="visual-error">Could not load visual: ${escapeHtml(err.message)}</div>`;
           targetState.hasVisual = true;
           targetState.mindmapData = null;
           targetState.visualHtml = errHtml;
@@ -3213,8 +4221,9 @@ extractBtn.addEventListener("click", async () => {
     }
   } catch (error) {
     console.error("Unexpected frontend error:", error);
-    statusText.textContent = "Error aaya — check karein ki Python server chal raha hai ya nahi.";
+    statusText.textContent = "An error occurred — please verify the Python backend server is running.";
   } finally {
+    isExtracting = false;
     extractBtn.disabled = false;
   }
 });
@@ -3225,6 +4234,7 @@ function initApp() {
     setMediaCategory("all");
     loadFolders();
     loadSavedNotes();
+    checkEmptyFoldersBanner();
   } catch (err) {
     console.error("initApp error:", err);
   }
@@ -3235,5 +4245,1008 @@ document.addEventListener("DOMContentLoaded", () => {
     initApp();
   } catch (err) {
     console.error("DOMContentLoaded init error:", err);
+  }
+});
+
+
+// ================= PHASE 6: ACTIVE REVISION TOOLKIT =================
+const extractorRevisionTabsBar = document.getElementById("extractorRevisionTabsBar");
+const extractorRevisionPanel = document.getElementById("extractorRevisionPanel");
+const extractorNotesContentPanel = document.getElementById("extractorNotesContentPanel");
+const extractorFcBadge = document.getElementById("extractorFcBadge");
+
+const savedRevisionTabsBar = document.getElementById("savedRevisionTabsBar");
+const savedRevisionPanel = document.getElementById("savedRevisionPanel");
+const savedNotesContentPanel = document.getElementById("savedNotesContentPanel");
+const savedFcBadge = document.getElementById("savedFcBadge");
+
+let lastSavedExtractorNoteId = null;
+let linkedSavedNoteId = null;
+let linkedSavedNoteMeta = null;
+let saveChoiceScenario = null;
+let appToastTimer = null;
+let isExtracting = false;
+let streamProgressMeta = { isPartial: false, completedChunks: 0, totalChunks: 0 };
+let pendingReextractNote = null;
+let pendingRevisionTabAfterSave = null;
+
+function createEmptyRevisionScopeState(noteId = null) {
+  try {
+    return {
+      noteId,
+      activeTab: "notes",
+      flashcards: [],
+      cheatsheet: null,
+      recall_questions: [],
+      summary_mindmap: null,
+      stats: { total_cards: 0, total_questions: 0, got_it_count: 0, review_again_count: 0, pending_count: 0 },
+      fcIndex: 0,
+      fcFlipped: false,
+      fcShowHint: false,
+      fcShowAll: false,
+      fcShowAddForm: false,
+      fcCount: 12,
+      qaFilter: "all",
+      qaCount: 10,
+      qaRevealedIds: new Set(),
+      truncatedWarning: false,
+      loading: false,
+      errorMsg: "",
+      loadedNoteId: null,
+    };
+  } catch (err) {
+    console.error("createEmptyRevisionScopeState error:", err);
+    return { noteId: null, activeTab: "notes", flashcards: [], recall_questions: [], qaRevealedIds: new Set() };
+  }
+}
+
+const revisionState = {
+  extractor: createEmptyRevisionScopeState(null),
+  saved: createEmptyRevisionScopeState(null),
+};
+
+function getRevisionDom(scope) {
+  if (scope === "saved") {
+    return {
+      tabsBar: savedRevisionTabsBar,
+      panel: savedRevisionPanel,
+      notesContent: savedNotesContentPanel,
+      fcBadge: savedFcBadge,
+    };
+  }
+  return {
+    tabsBar: extractorRevisionTabsBar,
+    panel: extractorRevisionPanel,
+    notesContent: extractorNotesContentPanel,
+    fcBadge: extractorFcBadge,
+  };
+}
+
+function resetRevisionScope(scope, noteId = null) {
+  try {
+    revisionState[scope] = createEmptyRevisionScopeState(noteId);
+    updateRevisionBadges(scope);
+  } catch (err) {
+    console.error("resetRevisionScope error:", err);
+  }
+}
+
+function updateRevisionBadges(scope) {
+  try {
+    const st = revisionState[scope];
+    const dom = getRevisionDom(scope);
+    if (!st || !dom || !dom.fcBadge) return;
+    const count = Array.isArray(st.flashcards) ? st.flashcards.length : 0;
+    dom.fcBadge.textContent = String(count);
+    dom.fcBadge.classList.toggle("hidden", count === 0);
+  } catch (err) {
+    console.error("updateRevisionBadges error:", err);
+  }
+}
+
+function applyRevisionPayload(scope, data) {
+  try {
+    const st = revisionState[scope];
+    if (!st || !data) return;
+    st.flashcards = Array.isArray(data.flashcards) ? data.flashcards : [];
+    st.cheatsheet = data.cheatsheet || null;
+    st.recall_questions = Array.isArray(data.recall_questions) ? data.recall_questions : [];
+    if ("summary_mindmap" in data) {
+      st.summary_mindmap = data.summary_mindmap || null;
+    }
+    st.stats = data.stats || st.stats;
+    st.loadedNoteId = st.noteId;
+    if (typeof data.truncated_input === "boolean") {
+      st.truncatedWarning = data.truncated_input;
+    }
+    if (st.fcIndex >= st.flashcards.length) {
+      st.fcIndex = Math.max(0, st.flashcards.length - 1);
+    }
+    updateRevisionBadges(scope);
+  } catch (err) {
+    console.error("applyRevisionPayload error:", err);
+  }
+}
+
+async function fetchNoteRevision(scope, noteId) {
+  try {
+    if (!noteId) return;
+    const st = revisionState[scope];
+    if (!st) return;
+    st.noteId = noteId;
+    const res = await fetch(`${API_BASE}/notes/${noteId}/revision`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (data.status === "error") throw new Error(data.message || "Revision load failed");
+    applyRevisionPayload(scope, data);
+    if (st.activeTab !== "notes") {
+      renderRevisionPanel(scope);
+    }
+  } catch (err) {
+    console.error("fetchNoteRevision error:", err);
+  }
+}
+
+async function switchRevisionTab(scope, targetTab) {
+  try {
+    const st = revisionState[scope];
+    const dom = getRevisionDom(scope);
+    if (!st || !dom) return;
+
+    st.activeTab = targetTab || "notes";
+    if (dom.tabsBar) {
+      dom.tabsBar.querySelectorAll(".revision-tab-pill").forEach((pill) => {
+        pill.classList.toggle("active", pill.getAttribute("data-rev-tab") === st.activeTab);
+      });
+    }
+
+    if (st.activeTab === "notes") {
+      if (dom.panel) dom.panel.classList.add("hidden");
+      if (dom.notesContent) dom.notesContent.classList.remove("hidden");
+      return;
+    }
+
+    if (dom.notesContent) dom.notesContent.classList.add("hidden");
+    if (dom.panel) dom.panel.classList.remove("hidden");
+
+    const effectiveNoteId = scope === "saved" ? savedNoteState.noteId : lastSavedExtractorNoteId;
+    st.noteId = effectiveNoteId || null;
+
+    if (st.noteId && st.loadedNoteId !== st.noteId && !st.loading) {
+      st.loading = true;
+      renderRevisionPanel(scope);
+      try {
+        await fetchNoteRevision(scope, st.noteId);
+      } finally {
+        st.loading = false;
+      }
+    }
+
+    renderRevisionPanel(scope);
+  } catch (err) {
+    console.error("switchRevisionTab error:", err);
+  }
+}
+
+function renderRevisionPanel(scope) {
+  try {
+    const st = revisionState[scope];
+    const dom = getRevisionDom(scope);
+    if (!st || !dom || !dom.panel) return;
+    const panel = dom.panel;
+
+    if (!st.noteId) {
+      const draftMsg =
+        st.activeTab === "summary_mindmap"
+          ? "Save this draft to Notes first to generate a summary and mindmap."
+          : "Save this draft to Notes first to generate and track revision tools.";
+      panel.innerHTML = `
+        <div class="rev-empty-card">
+          <p>${escapeHtml(draftMsg)}</p>
+          <div class="rev-empty-actions">
+            <button type="button" class="btn-rev-primary rev-save-draft-btn">💾 Save to Notes</button>
+          </div>
+        </div>
+      `;
+      const saveDraftBtn = panel.querySelector(".rev-save-draft-btn");
+      if (saveDraftBtn && saveNoteBtn) {
+        saveDraftBtn.addEventListener("click", () => {
+          try {
+            pendingRevisionTabAfterSave = st.activeTab;
+            saveNoteBtn.click();
+          } catch (err) {
+            console.error("rev-save-draft-btn error:", err);
+          }
+        });
+      }
+      return;
+    }
+
+    if (st.loading) {
+      panel.innerHTML = `<div class="loading">Generating / loading ${escapeHtml(st.activeTab)}...</div>`;
+      return;
+    }
+
+    const errBanner = st.errorMsg
+      ? `<div class="rev-notice-banner" style="background:#fef2f2;border-color:#fecaca;color:#b91c1c;">⚠️ ${escapeHtml(st.errorMsg)}</div>`
+      : "";
+    const truncBanner = st.truncatedWarning
+      ? `<div class="rev-notice-banner">ℹ️ This note is very long (>45,000 chars), so revision items were generated from a balanced beginning/middle/end sample.</div>`
+      : "";
+
+    if (st.activeTab === "summary_mindmap") {
+      renderSummaryMindmapTab(scope, panel, st, errBanner + truncBanner);
+    } else if (st.activeTab === "flashcards") {
+      renderFlashcardsTab(scope, panel, st, errBanner + truncBanner);
+    } else if (st.activeTab === "cheatsheet") {
+      renderCheatsheetTab(scope, panel, st, errBanner + truncBanner);
+    } else if (st.activeTab === "recall") {
+      renderRecallQaTab(scope, panel, st, errBanner + truncBanner);
+    }
+  } catch (err) {
+    console.error("renderRevisionPanel error:", err);
+  }
+}
+
+function buildHierarchicalMindmapHtml(mindmap) {
+  try {
+    if (!mindmap || typeof mindmap !== "object") return "";
+    const rootTitle = escapeHtml(mindmap.title || "Main Topic");
+    const branches = Array.isArray(mindmap.children) ? mindmap.children : [];
+
+    const branchColors = ["#2563eb", "#059669", "#d97706", "#7c3aed", "#e11d48", "#0d9488", "#0284c7"];
+    const branchesHtml = branches
+      .map((branch, idx) => {
+        const color = branchColors[idx % branchColors.length];
+        const children = Array.isArray(branch.children) ? branch.children : [];
+        const leavesHtml = children
+          .map((child) => {
+            const subChildren = Array.isArray(child.children) ? child.children : [];
+            const subHtml = subChildren.length
+              ? `<div class="mm-sub-children">${subChildren
+                  .map((sc) => `<div>• ${escapeHtml(sc.title || "")}</div>`)
+                  .join("")}</div>`
+              : "";
+            return `<li class="mm-leaf-item"><div>${escapeHtml(child.title || "")}</div>${subHtml}</li>`;
+          })
+          .join("");
+        return `
+          <div class="mm-branch-card" style="border-top-color:${color};">
+            <div class="mm-branch-title">${escapeHtml(branch.title || "Branch")}</div>
+            <ul class="mm-leaf-list">${leavesHtml}</ul>
+          </div>
+        `;
+      })
+      .join("");
+
+    return `
+      <div class="mm-tree">
+        <div class="mm-root-node">${rootTitle}</div>
+        <div class="mm-branches-grid">${branchesHtml}</div>
+      </div>
+    `;
+  } catch (err) {
+    console.error("buildHierarchicalMindmapHtml error:", err);
+    return "";
+  }
+}
+
+function renderSummaryMindmapTab(scope, panel, st, bannersHtml) {
+  try {
+    const sm = st.summary_mindmap;
+    if (!sm || !sm.summary_html) {
+      panel.innerHTML = `
+        ${bannersHtml}
+        <div class="rev-empty-card">
+          <p>Generate a structured Summary and hierarchical Mindmap strictly from this note.</p>
+          <div class="rev-empty-actions">
+            <button type="button" class="btn-rev-primary sm-generate-btn">🧠 Generate Summary & Mindmap</button>
+          </div>
+        </div>
+      `;
+    } else {
+      const mmHtml = buildHierarchicalMindmapHtml(sm.mindmap);
+      const smTruncBanner =
+        sm.truncated_input && !bannersHtml.includes("45,000")
+          ? `<div class="rev-notice-banner">ℹ️ This note is very long (>45,000 chars), so the summary and mindmap were generated from a balanced beginning/middle/end sample.</div>`
+          : "";
+      panel.innerHTML = `
+        ${bannersHtml}
+        ${smTruncBanner}
+        <div class="rev-toolbar">
+          <div class="rev-toolbar-left">
+            <span class="rev-progress-label">🧠 Summary & Mindmap</span>
+          </div>
+          <div class="rev-toolbar-right">
+            <button type="button" class="btn-rev-secondary sm-regenerate-btn">↻ Regenerate</button>
+            <button type="button" class="btn-rev-primary sm-print-btn">🖨️ Print Summary & Mindmap</button>
+          </div>
+        </div>
+        <div class="sm-stack">
+          <div class="sm-summary-card">
+            <div class="sm-section-title">Summary</div>
+            <div class="sm-summary-body">${sm.summary_html}</div>
+          </div>
+          ${
+            mmHtml
+              ? `<div class="sm-mindmap-card">
+                  <div class="sm-section-title">Hierarchical Mindmap</div>
+                  ${mmHtml}
+                </div>`
+              : ""
+          }
+        </div>
+      `;
+    }
+
+    const genBtn = panel.querySelector(".sm-generate-btn");
+    if (genBtn) {
+      genBtn.addEventListener("click", () => generateRevisionResource(scope, "summary_mindmap", false));
+    }
+
+    const regenBtn = panel.querySelector(".sm-regenerate-btn");
+    if (regenBtn) {
+      regenBtn.addEventListener("click", () => {
+        if (confirm("Regenerate the Summary & Mindmap from the note?")) {
+          generateRevisionResource(scope, "summary_mindmap", true);
+        }
+      });
+    }
+
+    const printBtn = panel.querySelector(".sm-print-btn");
+    if (printBtn) {
+      printBtn.addEventListener("click", () => {
+        try {
+          const isSaved = scope === "saved";
+          document.body.classList.add("printing-summary-mindmap");
+          document.body.classList.toggle("printing-saved", isSaved);
+          document.body.classList.toggle("printing-extractor", !isSaved);
+          const titleEl = isSaved ? savedNoteTitle : noteTitleInput;
+          const subjEl = isSaved ? savedNoteSubject : noteSubjectInput;
+          const unitEl = isSaved ? savedNoteUnit : noteUnitInput;
+          if (printTitle) printTitle.textContent = `${(titleEl && titleEl.value.trim()) || "VidyaSetu-AI"} — Summary & Mindmap`;
+          if (printMeta) printMeta.textContent = `${(subjEl && subjEl.value.trim()) || "General"} • ${(unitEl && unitEl.value.trim()) || "Unit 1"}`;
+          window.print();
+        } catch (err) {
+          console.error("sm-print-btn error:", err);
+        }
+      });
+    }
+  } catch (err) {
+    console.error("renderSummaryMindmapTab error:", err);
+  }
+}
+
+function renderFlashcardsTab(scope, panel, st, bannersHtml) {
+  try {
+    const cards = st.flashcards || [];
+    const addFormHtml = st.fcShowAddForm
+      ? `
+        <div class="fc-add-form">
+          <input type="text" class="fc-new-front" placeholder="Front (Question / Term)" />
+          <textarea class="fc-new-back" rows="2" placeholder="Back (Answer / Definition)"></textarea>
+          <input type="text" class="fc-new-hint" placeholder="Optional Hint" />
+          <div class="rev-empty-actions" style="justify-content:flex-start;">
+            <select class="fc-new-diff rev-select">
+              <option value="easy">Easy</option>
+              <option value="medium" selected>Medium</option>
+              <option value="hard">Hard</option>
+            </select>
+            <button type="button" class="btn-rev-primary fc-save-custom-btn">Save Card</button>
+            <button type="button" class="btn-rev-secondary fc-cancel-custom-btn">Cancel</button>
+          </div>
+        </div>
+      `
+      : "";
+
+    if (!cards.length) {
+      panel.innerHTML = `
+        ${bannersHtml}
+        <div class="rev-empty-card">
+          <p>No flashcards yet for this note. Generate exam-ready cards strictly from your notes or add your own.</p>
+          <div class="rev-empty-actions">
+            <select class="rev-select fc-count-select" aria-label="Flashcard Count">
+              <option value="8" ${st.fcCount === 8 ? "selected" : ""}>8 cards</option>
+              <option value="12" ${st.fcCount === 12 ? "selected" : ""}>12 cards</option>
+              <option value="20" ${st.fcCount === 20 ? "selected" : ""}>20 cards</option>
+            </select>
+            <button type="button" class="btn-rev-primary fc-generate-btn">🃏 Generate Flashcards</button>
+            <button type="button" class="btn-rev-secondary fc-toggle-add-btn">+ Add Card</button>
+          </div>
+        </div>
+        ${addFormHtml}
+      `;
+    } else {
+      const idx = Math.max(0, Math.min(st.fcIndex, cards.length - 1));
+      st.fcIndex = idx;
+      const card = cards[idx];
+      const diffCls = `diff-${escapeHtml(card.difficulty || "medium")}`;
+      const hintHtml = card.hint
+        ? (st.fcShowHint
+            ? `<div class="fc-hint-box">💡 ${escapeHtml(card.hint)}</div>`
+            : `<button type="button" class="btn-rev-secondary fc-hint-btn" style="margin-top:10px;">💡 Show Hint</button>`)
+        : "";
+
+      const allListHtml = st.fcShowAll
+        ? `<div class="fc-list-grid">${cards
+            .map(
+              (c, i) => `
+              <div class="fc-list-item">
+                <div class="fc-list-text">
+                  <strong>#${i + 1}: ${escapeHtml(c.front)}</strong><br/>
+                  <span>${escapeHtml(c.back)}</span>
+                </div>
+                <button type="button" class="btn-rev-secondary fc-delete-id-btn" data-card-id="${c.id}" title="Delete card">🗑️</button>
+              </div>`
+            )
+            .join("")}</div>`
+        : "";
+
+      panel.innerHTML = `
+        ${bannersHtml}
+        <div class="rev-toolbar">
+          <div class="rev-toolbar-left">
+            <span class="rev-progress-label">Card ${idx + 1} / ${cards.length}</span>
+            <span class="diff-pill ${diffCls}">${escapeHtml(card.difficulty || "medium")}</span>
+          </div>
+          <div class="rev-toolbar-right">
+            <button type="button" class="btn-rev-secondary fc-shuffle-btn">🔀 Shuffle</button>
+            <button type="button" class="btn-rev-secondary fc-toggle-add-btn">+ Add Card</button>
+            <button type="button" class="btn-rev-secondary fc-toggle-all-btn">${st.fcShowAll ? "Hide List" : "Show All Cards"}</button>
+            <button type="button" class="btn-rev-secondary fc-regenerate-btn">↻ Regenerate</button>
+          </div>
+        </div>
+        ${addFormHtml}
+        <div class="fc-stage">
+          <div class="fc-card ${st.fcFlipped ? "flipped" : ""}" role="button" tabindex="0" aria-label="Flip flashcard">
+            <div class="fc-face fc-front">
+              <div class="fc-face-top">
+                <span class="fc-side-label">Front • Question</span>
+                <button type="button" class="btn-rev-secondary fc-delete-id-btn" data-card-id="${card.id}" title="Delete this card">🗑️</button>
+              </div>
+              <div class="fc-face-body">
+                <div>${escapeHtml(card.front)}</div>
+                ${hintHtml}
+              </div>
+              <div class="fc-face-footer">
+                <span>Click card or press Space to flip</span>
+                <span>← Prev • Next →</span>
+              </div>
+            </div>
+            <div class="fc-face fc-back">
+              <div class="fc-face-top">
+                <span class="fc-side-label">Back • Answer</span>
+                <span class="diff-pill ${diffCls}">${escapeHtml(card.difficulty || "medium")}</span>
+              </div>
+              <div class="fc-face-body">${escapeHtml(card.back)}</div>
+              <div class="fc-face-footer">
+                <span>Click card or press Space to flip back</span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="fc-controls-row">
+          <button type="button" class="btn-rev-secondary fc-prev-btn">← Prev</button>
+          <button type="button" class="btn-rev-primary fc-flip-btn">Flip Card</button>
+          <button type="button" class="btn-rev-secondary fc-next-btn">Next →</button>
+        </div>
+        ${allListHtml}
+      `;
+    }
+
+    bindFlashcardsEvents(scope, panel, st);
+  } catch (err) {
+    console.error("renderFlashcardsTab error:", err);
+  }
+}
+
+function bindFlashcardsEvents(scope, panel, st) {
+  try {
+    const countSel = panel.querySelector(".fc-count-select");
+    if (countSel) {
+      countSel.addEventListener("change", () => {
+        st.fcCount = Number(countSel.value || 12);
+      });
+    }
+
+    const genBtn = panel.querySelector(".fc-generate-btn");
+    if (genBtn) {
+      genBtn.addEventListener("click", () => generateRevisionResource(scope, "flashcards", false));
+    }
+
+    const regenBtn = panel.querySelector(".fc-regenerate-btn");
+    if (regenBtn) {
+      regenBtn.addEventListener("click", () => {
+        if (confirm("Replace existing flashcards with newly generated ones?")) {
+          generateRevisionResource(scope, "flashcards", true);
+        }
+      });
+    }
+
+    const toggleAddBtn = panel.querySelector(".fc-toggle-add-btn");
+    if (toggleAddBtn) {
+      toggleAddBtn.addEventListener("click", () => {
+        st.fcShowAddForm = !st.fcShowAddForm;
+        renderRevisionPanel(scope);
+      });
+    }
+
+    const cancelAddBtn = panel.querySelector(".fc-cancel-custom-btn");
+    if (cancelAddBtn) {
+      cancelAddBtn.addEventListener("click", () => {
+        st.fcShowAddForm = false;
+        renderRevisionPanel(scope);
+      });
+    }
+
+    const saveCustomBtn = panel.querySelector(".fc-save-custom-btn");
+    if (saveCustomBtn) {
+      saveCustomBtn.addEventListener("click", async () => {
+        try {
+          const fEl = panel.querySelector(".fc-new-front");
+          const bEl = panel.querySelector(".fc-new-back");
+          const hEl = panel.querySelector(".fc-new-hint");
+          const dEl = panel.querySelector(".fc-new-diff");
+          const front = fEl ? fEl.value.trim() : "";
+          const back = bEl ? bEl.value.trim() : "";
+          if (!front || !back) {
+            st.errorMsg = "Please enter both Front and Back for the custom card.";
+            renderRevisionPanel(scope);
+            return;
+          }
+          saveCustomBtn.disabled = true;
+          const res = await fetch(`${API_BASE}/notes/${st.noteId}/flashcards`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              front,
+              back,
+              hint: hEl ? hEl.value.trim() : "",
+              difficulty: dEl ? dEl.value : "medium",
+            }),
+          });
+          const data = await res.json();
+          if (!res.ok || data.status === "error") throw new Error(data.message || `HTTP ${res.status}`);
+          st.errorMsg = "";
+          st.fcShowAddForm = false;
+          applyRevisionPayload(scope, data);
+          st.fcIndex = Math.max(0, st.flashcards.length - 1);
+          renderRevisionPanel(scope);
+        } catch (err) {
+          console.error("saveCustomBtn error:", err);
+          st.errorMsg = err.message;
+          renderRevisionPanel(scope);
+        }
+      });
+    }
+
+    const cardEl = panel.querySelector(".fc-card");
+    if (cardEl) {
+      cardEl.addEventListener("click", (e) => {
+        if (e.target && (e.target.closest(".fc-hint-btn") || e.target.closest(".fc-delete-id-btn"))) return;
+        st.fcFlipped = !st.fcFlipped;
+        cardEl.classList.toggle("flipped", st.fcFlipped);
+      });
+    }
+
+    const flipBtn = panel.querySelector(".fc-flip-btn");
+    if (flipBtn && cardEl) {
+      flipBtn.addEventListener("click", () => {
+        st.fcFlipped = !st.fcFlipped;
+        cardEl.classList.toggle("flipped", st.fcFlipped);
+      });
+    }
+
+    const hintBtn = panel.querySelector(".fc-hint-btn");
+    if (hintBtn) {
+      hintBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        st.fcShowHint = true;
+        renderRevisionPanel(scope);
+      });
+    }
+
+    const prevBtn = panel.querySelector(".fc-prev-btn");
+    if (prevBtn) {
+      prevBtn.addEventListener("click", () => {
+        if (!st.flashcards.length) return;
+        st.fcIndex = (st.fcIndex - 1 + st.flashcards.length) % st.flashcards.length;
+        st.fcFlipped = false;
+        st.fcShowHint = false;
+        renderRevisionPanel(scope);
+      });
+    }
+
+    const nextBtn = panel.querySelector(".fc-next-btn");
+    if (nextBtn) {
+      nextBtn.addEventListener("click", () => {
+        if (!st.flashcards.length) return;
+        st.fcIndex = (st.fcIndex + 1) % st.flashcards.length;
+        st.fcFlipped = false;
+        st.fcShowHint = false;
+        renderRevisionPanel(scope);
+      });
+    }
+
+    const shuffleBtn = panel.querySelector(".fc-shuffle-btn");
+    if (shuffleBtn) {
+      shuffleBtn.addEventListener("click", () => {
+        const arr = [...st.flashcards];
+        for (let i = arr.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [arr[i], arr[j]] = [arr[j], arr[i]];
+        }
+        st.flashcards = arr;
+        st.fcIndex = 0;
+        st.fcFlipped = false;
+        st.fcShowHint = false;
+        renderRevisionPanel(scope);
+      });
+    }
+
+    const toggleAllBtn = panel.querySelector(".fc-toggle-all-btn");
+    if (toggleAllBtn) {
+      toggleAllBtn.addEventListener("click", () => {
+        st.fcShowAll = !st.fcShowAll;
+        renderRevisionPanel(scope);
+      });
+    }
+
+    panel.querySelectorAll(".fc-delete-id-btn").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        try {
+          e.stopPropagation();
+          const cardId = Number(btn.getAttribute("data-card-id"));
+          if (!cardId) return;
+          const res = await fetch(`${API_BASE}/flashcards/${cardId}`, { method: "DELETE" });
+          const data = await res.json();
+          if (!res.ok || data.status === "error") throw new Error(data.message || `HTTP ${res.status}`);
+          st.flashcards = st.flashcards.filter((c) => Number(c.id) !== cardId);
+          if (st.fcIndex >= st.flashcards.length) st.fcIndex = Math.max(0, st.flashcards.length - 1);
+          st.fcFlipped = false;
+          updateRevisionBadges(scope);
+          renderRevisionPanel(scope);
+        } catch (err) {
+          console.error("delete flashcard error:", err);
+          st.errorMsg = err.message;
+          renderRevisionPanel(scope);
+        }
+      });
+    });
+  } catch (err) {
+    console.error("bindFlashcardsEvents error:", err);
+  }
+}
+
+function renderCheatsheetTab(scope, panel, st, bannersHtml) {
+  try {
+    const cs = st.cheatsheet;
+    if (!cs || !cs.html_content) {
+      panel.innerHTML = `
+        ${bannersHtml}
+        <div class="rev-empty-card">
+          <p>Generate a concise, A4-printable Quick Revision Cheat Sheet strictly from this note.</p>
+          <div class="rev-empty-actions">
+            <button type="button" class="btn-rev-primary cs-generate-btn">📋 Generate Quick Revision Sheet</button>
+          </div>
+        </div>
+      `;
+    } else {
+      panel.innerHTML = `
+        ${bannersHtml}
+        <div class="rev-toolbar">
+          <div class="rev-toolbar-left">
+            <span class="rev-progress-label">📋 Quick Revision Cheat Sheet</span>
+          </div>
+          <div class="rev-toolbar-right">
+            <button type="button" class="btn-rev-secondary cs-regenerate-btn">↻ Regenerate</button>
+            <button type="button" class="btn-rev-primary cs-print-btn">🖨️ Print Cheat Sheet</button>
+          </div>
+        </div>
+        <div class="cheatsheet-body">${cs.html_content}</div>
+      `;
+    }
+
+    const genBtn = panel.querySelector(".cs-generate-btn");
+    if (genBtn) {
+      genBtn.addEventListener("click", () => generateRevisionResource(scope, "cheatsheet", false));
+    }
+
+    const regenBtn = panel.querySelector(".cs-regenerate-btn");
+    if (regenBtn) {
+      regenBtn.addEventListener("click", () => {
+        if (confirm("Regenerate the Cheat Sheet from the note?")) {
+          generateRevisionResource(scope, "cheatsheet", true);
+        }
+      });
+    }
+
+    const printBtn = panel.querySelector(".cs-print-btn");
+    if (printBtn) {
+      printBtn.addEventListener("click", () => {
+        try {
+          const isSaved = scope === "saved";
+          document.body.classList.add("printing-cheatsheet");
+          document.body.classList.toggle("printing-saved", isSaved);
+          document.body.classList.toggle("printing-extractor", !isSaved);
+          const titleEl = isSaved ? savedNoteTitle : noteTitleInput;
+          const subjEl = isSaved ? savedNoteSubject : noteSubjectInput;
+          const unitEl = isSaved ? savedNoteUnit : noteUnitInput;
+          if (printTitle) printTitle.textContent = `${(titleEl && titleEl.value.trim()) || "VidyaSetu-AI"} — Cheat Sheet`;
+          if (printMeta) printMeta.textContent = `${(subjEl && subjEl.value.trim()) || "General"} • ${(unitEl && unitEl.value.trim()) || "Unit 1"}`;
+          window.print();
+        } catch (err) {
+          console.error("cs-print-btn error:", err);
+        }
+      });
+    }
+  } catch (err) {
+    console.error("renderCheatsheetTab error:", err);
+  }
+}
+
+function renderRecallQaTab(scope, panel, st, bannersHtml) {
+  try {
+    const allQs = st.recall_questions || [];
+    if (!allQs.length) {
+      panel.innerHTML = `
+        ${bannersHtml}
+        <div class="rev-empty-card">
+          <p>Generate viva & short-answer active recall questions strictly from your note.</p>
+          <div class="rev-empty-actions">
+            <select class="rev-select qa-count-select" aria-label="Recall Q&A Count">
+              <option value="6" ${st.qaCount === 6 ? "selected" : ""}>6 questions</option>
+              <option value="10" ${st.qaCount === 10 ? "selected" : ""}>10 questions</option>
+              <option value="15" ${st.qaCount === 15 ? "selected" : ""}>15 questions</option>
+            </select>
+            <button type="button" class="btn-rev-primary qa-generate-btn">🎯 Generate Recall Q&A</button>
+          </div>
+        </div>
+      `;
+    } else {
+      const gotItCount = allQs.filter((q) => q.status === "got_it").length;
+      const reviewCount = allQs.filter((q) => q.status === "review_again").length;
+      const pendingCount = allQs.length - gotItCount - reviewCount;
+
+      const filtered = allQs.filter((q) => {
+        if (st.qaFilter === "all") return true;
+        return (q.status || "pending") === st.qaFilter;
+      });
+      const allRevealed = filtered.length > 0 && filtered.every((q) => st.qaRevealedIds.has(q.id));
+
+      const cardsHtml = filtered.length
+        ? filtered
+            .map((q, i) => {
+              const isRev = st.qaRevealedIds.has(q.id);
+              const qStatus = q.status || "pending";
+              const diffCls = `diff-${escapeHtml(q.difficulty || "medium")}`;
+              return `
+                <div class="qa-card status-${escapeHtml(qStatus)}" data-qa-id="${q.id}">
+                  <div class="qa-card-header">
+                    <div class="qa-question-text">Q${i + 1}. ${escapeHtml(q.question)}</div>
+                    <div class="qa-badges">
+                      ${q.topic_tag ? `<span class="qa-topic-tag">${escapeHtml(q.topic_tag)}</span>` : ""}
+                      <span class="diff-pill ${diffCls}">${escapeHtml(q.difficulty || "medium")}</span>
+                    </div>
+                  </div>
+                  ${isRev ? `<div class="qa-answer-box">${escapeHtml(q.answer)}</div>` : ""}
+                  <div class="qa-card-actions">
+                    <button type="button" class="btn-rev-secondary qa-toggle-ans-btn" data-qa-id="${q.id}">
+                      ${isRev ? "Hide Answer" : "Show Answer"}
+                    </button>
+                    <div class="qa-status-btns">
+                      <button type="button" class="qa-status-btn ${qStatus === "got_it" ? "active-got-it" : ""}" data-qa-id="${q.id}" data-status="got_it">✓ Got It</button>
+                      <button type="button" class="qa-status-btn ${qStatus === "review_again" ? "active-review" : ""}" data-qa-id="${q.id}" data-status="review_again">↻ Review Again</button>
+                    </div>
+                  </div>
+                </div>
+              `;
+            })
+            .join("")
+        : `<div class="sidebar-empty">No questions match this filter.</div>`;
+
+      panel.innerHTML = `
+        ${bannersHtml}
+        <div class="rev-toolbar">
+          <div class="rev-toolbar-left">
+            <span class="rev-progress-label">Got It: ${gotItCount} • Review Again: ${reviewCount} • Pending: ${pendingCount}</span>
+          </div>
+          <div class="rev-toolbar-right">
+            <div class="qa-filter-pills">
+              <button type="button" class="qa-filter-pill ${st.qaFilter === "all" ? "active" : ""}" data-filter="all">All</button>
+              <button type="button" class="qa-filter-pill ${st.qaFilter === "review_again" ? "active" : ""}" data-filter="review_again">Review Again</button>
+              <button type="button" class="qa-filter-pill ${st.qaFilter === "pending" ? "active" : ""}" data-filter="pending">Pending</button>
+              <button type="button" class="qa-filter-pill ${st.qaFilter === "got_it" ? "active" : ""}" data-filter="got_it">Got It</button>
+            </div>
+            <button type="button" class="btn-rev-secondary qa-reveal-all-btn">${allRevealed ? "Hide All" : "Reveal All"}</button>
+            <button type="button" class="btn-rev-secondary qa-regenerate-btn">↻ Regenerate</button>
+          </div>
+        </div>
+        <div class="qa-list">${cardsHtml}</div>
+      `;
+    }
+
+    const countSel = panel.querySelector(".qa-count-select");
+    if (countSel) {
+      countSel.addEventListener("change", () => {
+        st.qaCount = Number(countSel.value || 10);
+      });
+    }
+
+    const genBtn = panel.querySelector(".qa-generate-btn");
+    if (genBtn) {
+      genBtn.addEventListener("click", () => generateRevisionResource(scope, "recall", false));
+    }
+
+    const regenBtn = panel.querySelector(".qa-regenerate-btn");
+    if (regenBtn) {
+      regenBtn.addEventListener("click", () => {
+        if (confirm("Replace existing Recall Q&A with newly generated questions?")) {
+          generateRevisionResource(scope, "recall", true);
+        }
+      });
+    }
+
+    panel.querySelectorAll(".qa-filter-pill").forEach((pill) => {
+      pill.addEventListener("click", () => {
+        st.qaFilter = pill.getAttribute("data-filter") || "all";
+        renderRevisionPanel(scope);
+      });
+    });
+
+    const revAllBtn = panel.querySelector(".qa-reveal-all-btn");
+    if (revAllBtn) {
+      revAllBtn.addEventListener("click", () => {
+        const visibleIds = allQs
+          .filter((q) => st.qaFilter === "all" || (q.status || "pending") === st.qaFilter)
+          .map((q) => q.id);
+        const allShown = visibleIds.length > 0 && visibleIds.every((id) => st.qaRevealedIds.has(id));
+        if (allShown) {
+          visibleIds.forEach((id) => st.qaRevealedIds.delete(id));
+        } else {
+          visibleIds.forEach((id) => st.qaRevealedIds.add(id));
+        }
+        renderRevisionPanel(scope);
+      });
+    }
+
+    panel.querySelectorAll(".qa-toggle-ans-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const qaId = Number(btn.getAttribute("data-qa-id"));
+        if (st.qaRevealedIds.has(qaId)) st.qaRevealedIds.delete(qaId);
+        else st.qaRevealedIds.add(qaId);
+        renderRevisionPanel(scope);
+      });
+    });
+
+    panel.querySelectorAll(".qa-status-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          const qaId = Number(btn.getAttribute("data-qa-id"));
+          const newStatus = btn.getAttribute("data-status") || "pending";
+          const res = await fetch(`${API_BASE}/recall-qa/${qaId}/status`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ status: newStatus }),
+          });
+          const data = await res.json();
+          if (!res.ok || data.status === "error") throw new Error(data.message || `HTTP ${res.status}`);
+          const target = st.recall_questions.find((q) => Number(q.id) === qaId);
+          if (target && data.item) target.status = data.item.status;
+          if (data.stats) st.stats = data.stats;
+          renderRevisionPanel(scope);
+        } catch (err) {
+          console.error("qa-status-btn error:", err);
+          st.errorMsg = err.message;
+          renderRevisionPanel(scope);
+        }
+      });
+    });
+  } catch (err) {
+    console.error("renderRecallQaTab error:", err);
+  }
+}
+
+async function generateRevisionResource(scope, kind, regenerate = false) {
+  const st = revisionState[scope];
+  if (!st || !st.noteId || st.loading) return;
+  try {
+    st.loading = true;
+    st.errorMsg = "";
+    renderRevisionPanel(scope);
+
+    let endpoint = "";
+    let bodyObj = { regenerate };
+    if (kind === "summary_mindmap") {
+      endpoint = `${API_BASE}/notes/${st.noteId}/summary-mindmap/generate`;
+    } else if (kind === "flashcards") {
+      endpoint = `${API_BASE}/notes/${st.noteId}/flashcards/generate`;
+      bodyObj.count = st.fcCount || 12;
+    } else if (kind === "cheatsheet") {
+      endpoint = `${API_BASE}/notes/${st.noteId}/cheatsheet/generate`;
+    } else if (kind === "recall") {
+      endpoint = `${API_BASE}/notes/${st.noteId}/recall-qa/generate`;
+      bodyObj.count = st.qaCount || 10;
+    }
+
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(bodyObj),
+    });
+    const data = await res.json();
+    if (!res.ok || data.status === "error") {
+      throw new Error(data.message || `HTTP ${res.status}`);
+    }
+    applyRevisionPayload(scope, data);
+    if (kind === "flashcards") {
+      st.fcIndex = 0;
+      st.fcFlipped = false;
+      st.fcShowHint = false;
+    }
+  } catch (err) {
+    console.error(`generateRevisionResource(${kind}) error:`, err);
+    st.errorMsg = err.message || "Generation failed.";
+  } finally {
+    st.loading = false;
+    renderRevisionPanel(scope);
+  }
+}
+
+// Wire tab clicks for both Extractor and Saved Note views
+document.querySelectorAll(".revision-tab-pill").forEach((pill) => {
+  pill.addEventListener("click", () => {
+    try {
+      const scope = pill.getAttribute("data-rev-scope") || "saved";
+      const tab = pill.getAttribute("data-rev-tab") || "notes";
+      switchRevisionTab(scope, tab);
+    } catch (err) {
+      console.error("revision-tab-pill click error:", err);
+    }
+  });
+});
+
+// Scoped keyboard shortcuts for Flashcards (Space = flip, Left/Right = prev/next)
+document.addEventListener("keydown", (e) => {
+  try {
+    const activeEl = document.activeElement;
+    if (
+      activeEl &&
+      (activeEl.tagName === "INPUT" ||
+        activeEl.tagName === "TEXTAREA" ||
+        activeEl.tagName === "SELECT" ||
+        activeEl.isContentEditable)
+    ) {
+      return;
+    }
+
+    const isSavedVisible = savedNoteView && !savedNoteView.classList.contains("hidden");
+    const scope = isSavedVisible ? "saved" : "extractor";
+    const st = revisionState[scope];
+    if (!st || st.activeTab !== "flashcards" || !st.flashcards || !st.flashcards.length) {
+      return;
+    }
+
+    if (e.code === "Space") {
+      e.preventDefault();
+      st.fcFlipped = !st.fcFlipped;
+      const dom = getRevisionDom(scope);
+      const cardEl = dom.panel ? dom.panel.querySelector(".fc-card") : null;
+      if (cardEl) cardEl.classList.toggle("flipped", st.fcFlipped);
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      st.fcIndex = (st.fcIndex - 1 + st.flashcards.length) % st.flashcards.length;
+      st.fcFlipped = false;
+      st.fcShowHint = false;
+      renderRevisionPanel(scope);
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      st.fcIndex = (st.fcIndex + 1) % st.flashcards.length;
+      st.fcFlipped = false;
+      st.fcShowHint = false;
+      renderRevisionPanel(scope);
+    }
+  } catch (err) {
+    console.error("Flashcards keydown handler error:", err);
   }
 });

@@ -144,7 +144,7 @@ def resolve_mime_and_category(filename: str, content_type: str = "") -> tuple[st
         raise
     except Exception as e:
         traceback.print_exc()
-        raise ValueError(f"File type validate karne mein error: {str(e)}")
+        raise ValueError(f"Error validating file type: {str(e)}")
 
 
 def get_max_upload_bytes(category: str) -> int:
@@ -864,7 +864,7 @@ def extract_document_details(
             with open(file_path, "r", encoding="utf-8", errors="replace") as f:
                 content = f.read().strip()
             if not content:
-                raise ValueError("Uploaded text/markdown file khali hai.")
+                raise ValueError("Uploaded text/markdown file is empty.")
             word_count = len(content.split())
             char_count = len(content)
             est_pages = max(1, math.ceil(word_count / 320))
@@ -908,11 +908,11 @@ def extract_document_details(
             if not extracted:
                 if embedded_images > 0 and extracted_img_count == 0:
                     raise ValueError(
-                        f"DOCX file mein readable text nahi mila, lekin {embedded_images} embedded image(s)/screenshot(s) hain. "
-                        "Kripya PDF ke roop mein export karke upload karein taaki OCR/vision se extract ho sake."
+                        f"No readable text was found in this DOCX file, though it contains {embedded_images} embedded image(s). "
+                        "Please export it as a PDF and upload again for OCR/vision extraction."
                     )
                 if not extracted_img_count:
-                    raise ValueError("DOCX file mein koi readable text nahi mila.")
+                    raise ValueError("No readable text was found in this DOCX file.")
 
             word_count = len(extracted.split())
             char_count = len(extracted)
@@ -954,7 +954,7 @@ def extract_document_details(
 
         if clean_ext == ".pptx":
             if Presentation is None:
-                raise RuntimeError("python-pptx install nahi hai. Requirements install karein.")
+                raise RuntimeError("python-pptx is not installed. Please install requirements.")
             prs = Presentation(file_path)
             slide_blocks = []
 
@@ -1005,7 +1005,7 @@ def extract_document_details(
 
             extracted = "\n\n---\n\n".join(slide_blocks).strip()
             if not extracted:
-                raise ValueError("PPTX presentation mein koi readable slide text nahi mila.")
+                raise ValueError("No readable slide text was found in this PPTX presentation.")
             slide_count = len(prs.slides)
             word_count = len(extracted.split())
             char_count = len(extracted)
@@ -1027,12 +1027,12 @@ def extract_document_details(
                 "read_ms": read_ms,
             }
 
-        raise ValueError(f"Document text extraction '{clean_ext}' ke liye supported nahi hai.")
+        raise ValueError(f"Document text extraction is not supported for '{clean_ext}'.")
     except ValueError:
         raise
     except Exception as e:
         traceback.print_exc()
-        raise ValueError(f"Document parse karne mein error: {str(e)}")
+        raise ValueError(f"Error parsing document: {str(e)}")
 
 
 def extract_text_from_document(file_path: str, ext: str) -> str:
@@ -1293,7 +1293,7 @@ def generate_notes_from_document_text(
     """Convert extracted document text (.docx/.pptx/.txt/.md) into structured exam-ready HTML notes."""
     try:
         if not (extracted_text or "").strip():
-            raise ValueError("Document mein extract karne ke liye koi text nahi mila.")
+            raise ValueError("No text was found to extract from the document.")
 
         chunks = split_text_into_chunks(extracted_text, target_chars=26000, overlap_chars=400)
         total_chunks = len(chunks)
@@ -1391,7 +1391,7 @@ def process_uploaded_media_with_gemini(
     uploaded_file = None
     try:
         if client is None:
-            raise RuntimeError("Gemini client ready nahi hai. .env mein GEMINI_API_KEY check karein.")
+            raise RuntimeError("Gemini client is not ready. Please check GEMINI_API_KEY in your .env file.")
 
         clean_subject = (subject or "General").strip()
         clean_unit = (unit or "Unit 1").strip()
@@ -1408,8 +1408,8 @@ def process_uploaded_media_with_gemini(
             err_msg = str(upload_err).upper()
             if "UNSUPPORTED" in err_msg or "MIME" in err_msg or "CODEC" in err_msg or "INVALID_ARGUMENT" in err_msg:
                 raise ValueError(
-                    f"Yeh {source_kind} container/codec Gemini API dwara supported nahi hai. "
-                    "Kripya .mp4 (video) ya .mp3 / .wav (audio) format mein convert karke upload karein."
+                    f"This {source_kind} container or codec is not supported by the Gemini API. "
+                    "Please convert it to .mp4 (video) or .mp3 / .wav (audio) and upload again."
                 )
             raise
 
@@ -1420,8 +1420,8 @@ def process_uploaded_media_with_gemini(
         while state_name == "PROCESSING":
             if (time.time() - start_poll) > MEDIA_POLL_TIMEOUT_SECONDS:
                 raise TimeoutError(
-                    "Media processing Gemini server par 240 seconds se zyada le rahi hai. "
-                    "Chhota clip ya compressed .mp4/.mp3 try karein."
+                    "Media processing on Gemini took longer than 240 seconds. "
+                    "Please try a shorter clip or compressed .mp4/.mp3 file."
                 )
             time.sleep(MEDIA_POLL_INTERVAL_SECONDS)
             uploaded_file = client.files.get(name=uploaded_file.name)
@@ -1429,8 +1429,8 @@ def process_uploaded_media_with_gemini(
 
         if state_name == "FAILED":
             raise ValueError(
-                f"Gemini server par {source_kind} processing fail ho gayi (unsupported codec ya corrupted file). "
-                "Kripya standard .mp4 (video) ya .mp3 / .wav (audio) format try karein."
+                f"Processing failed for this {source_kind} file (unsupported codec or corrupted file). "
+                "Please try a standard .mp4 (video) or .mp3 / .wav (audio) format."
             )
 
         if mode == "mindmap":
@@ -1473,8 +1473,8 @@ def process_uploaded_media_with_gemini(
             err_upper = str(gen_err).upper()
             if any(k in err_upper for k in ("CODEC", "UNSUPPORTED", "MIME", "DECODE", "CORRUPT", "400", "INVALID_ARGUMENT")):
                 raise ValueError(
-                    f"Yeh {source_kind} file process nahi ho paayi (possible unsupported codec/container). "
-                    "Kripya standard .mp4 (video) ya .mp3 / .wav (audio) format try karein."
+                    f"Could not process this {source_kind} file (possible unsupported codec or container). "
+                    "Please try a standard .mp4 (video) or .mp3 / .wav (audio) format."
                 )
             raise
 

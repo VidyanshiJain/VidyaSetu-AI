@@ -24,7 +24,7 @@ def extract_video_id(url: str) -> str:
     try:
         raw = (url or "").strip()
         if not raw:
-            raise ValueError("YouTube URL khali hai.")
+            raise ValueError("YouTube URL is empty.")
 
         if not raw.startswith(("http://", "https://")):
             raw = "https://" + raw
@@ -46,14 +46,14 @@ def extract_video_id(url: str) -> str:
                     video_id = match.group(1)
 
         if not re.match(r"^[A-Za-z0-9_-]{11}$", video_id or ""):
-            raise ValueError("Valid YouTube video URL daalein (e.g., https://youtu.be/... ya https://www.youtube.com/watch?v=...).")
+            raise ValueError("Please enter a valid YouTube video URL (e.g., https://youtu.be/... or https://www.youtube.com/watch?v=...).")
 
         return video_id
     except ValueError:
         raise
     except Exception as e:
         traceback.print_exc()
-        raise ValueError(f"YouTube URL parse nahi ho paaya: {str(e)}")
+        raise ValueError(f"Could not parse YouTube URL: {str(e)}")
 
 
 def fetch_youtube_metadata(url: str) -> dict:
@@ -133,7 +133,7 @@ def fetch_youtube_transcript(video_id: str) -> dict:
     try:
         if YouTubeTranscriptApi is None:
             raise RuntimeError(
-                "youtube-transcript-api install nahi hai. '.venv\\Scripts\\python.exe -m pip install youtube-transcript-api' run karein."
+                "youtube-transcript-api is not installed. Run '.venv\\Scripts\\python.exe -m pip install youtube-transcript-api'."
             )
 
         # Support both v0.x (class method list_transcripts) and v1.x (instance method list)
@@ -157,12 +157,12 @@ def fetch_youtube_transcript(video_id: str) -> dict:
                     break
 
         if chosen_transcript is None:
-            raise ValueError("Is video ke liye koi bhi caption/transcript track nahi mila.")
+            raise ValueError("No caption or transcript track was found for this video.")
 
         raw_entries = chosen_transcript.fetch()
         entries = list(raw_entries)
         if not entries:
-            raise ValueError("Video transcript khali hai.")
+            raise ValueError("Video transcript is empty.")
 
         # Group snippets into ~35-second timestamped blocks
         grouped_lines = []
@@ -211,8 +211,8 @@ def fetch_youtube_transcript(video_id: str) -> dict:
     except Exception as e:
         print(f"fetch_youtube_transcript error for {video_id}: {e}", flush=True)
         raise ValueError(
-            "Is video ke liye YouTube captions/subtitles available nahi hain (captions disabled ya blocked hain). "
-            "Aap niche Manual Transcript box mein text paste karke notes generate kar sakte hain."
+            "YouTube captions/subtitles are unavailable for this video (captions may be disabled or blocked). "
+            "You can paste a transcript in the Manual Transcript box below to generate notes."
         )
 
 
@@ -358,7 +358,7 @@ def generate_youtube_mindmap_json(transcript_text: str, output_lang: str = "engl
         )
         parsed = _parse_json_safely(raw_text)
         if not isinstance(parsed, dict) or not parsed.get("branches"):
-            raise ValueError("YouTube Mindmap JSON mein branches missing hain.")
+            raise ValueError("YouTube Mindmap JSON is missing branches.")
         return parsed
     except Exception as e:
         traceback.print_exc()
@@ -398,10 +398,10 @@ def _call_gemini_video_url(
             break
 
     raise ValueError(
-        f"Direct YouTube video watch fail hua ({str(last_err)}). "
-        "Ensure karein ki video public hai aur ~45 min se kam duration ka hai "
-        "(private/unlisted ya age-restricted videos direct watch nahi ho sakte). "
-        "Aap niche Manual Transcript bhi paste kar sakte hain."
+        f"Direct YouTube video processing failed ({str(last_err)}). "
+        "Please ensure the video is public and under ~45 minutes "
+        "(private, unlisted, or age-restricted videos cannot be watched directly). "
+        "You can also paste a manual transcript below."
     )
 
 
@@ -497,7 +497,7 @@ def generate_youtube_mindmap_from_video_url(
         )
         parsed = _parse_json_safely(raw_text)
         if not isinstance(parsed, dict) or not parsed.get("branches"):
-            raise ValueError("Direct YouTube Mindmap JSON mein branches missing hain.")
+            raise ValueError("Direct YouTube Mindmap JSON is missing branches.")
         return parsed
     except Exception as e:
         traceback.print_exc()

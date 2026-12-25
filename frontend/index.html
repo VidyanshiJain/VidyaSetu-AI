@@ -24,27 +24,27 @@
         />
       </div>
 
-      <div class="sidebar-section">
+      <div class="sidebar-section sidebar-notes-section">
         <div class="sidebar-section-header">
-          <span>Folders</span>
+          <span>Explorer <span id="notesCountBadge" class="notes-count-badge">0</span></span>
           <button type="button" id="toggleFolderFormBtn" class="btn-small-ghost">+ New Folder</button>
         </div>
 
         <div id="newFolderForm" class="new-folder-form hidden">
           <input type="text" id="folderSubjectInput" placeholder="Subject (e.g., DBMS)" />
-          <input type="text" id="folderUnitInput" placeholder="Unit (e.g., Unit 1)" />
+          <input type="text" id="folderUnitInput" placeholder="Unit / Folder Name (e.g., Unit 1)" />
           <button type="button" id="addFolderBtn" class="btn-add-folder">Add Folder</button>
         </div>
 
-        <div id="foldersList" class="folders-list"></div>
-      </div>
-
-      <div class="sidebar-section sidebar-notes-section">
-        <div class="sidebar-section-header">
-          <span>Saved Notes</span>
-          <span id="notesCountBadge" class="notes-count-badge">0</span>
+        <div id="emptyFoldersBanner" class="empty-folders-banner hidden" role="status">
+          <span id="emptyFoldersCountText">0 empty folders</span>
+          <div class="empty-folders-banner-actions">
+            <button type="button" id="reviewEmptyFoldersBtn" class="btn-empty-review">Review</button>
+            <button type="button" id="dismissEmptyBannerBtn" class="btn-empty-dismiss" title="Dismiss">✕</button>
+          </div>
         </div>
-        <div id="savedNotesList" class="saved-notes-list"></div>
+
+        <div id="explorerTree" class="explorer-tree" role="tree" aria-label="Study Notes Explorer"></div>
       </div>
     </aside>
 
@@ -69,6 +69,14 @@
 
         <!-- VIEW 1: EXTRACTOR WORKSPACE -->
         <div id="extractorView">
+          <div id="reextractTargetBanner" class="reextract-target-banner hidden" role="status">
+            <div class="reextract-target-text">
+              <strong id="reextractTargetTitle">Updating: "Untitled Note"</strong>
+              <span id="reextractTargetHint" class="reextract-target-hint"></span>
+            </div>
+            <button type="button" id="cancelReextractBtn" class="btn-keep-saved">Cancel</button>
+          </div>
+
           <div class="upload-section">
             <label class="section-label">1. Universal Upload Hub</label>
 
@@ -167,7 +175,7 @@
 
               <div id="ytManualTranscriptBox" class="yt-manual-box hidden">
                 <label for="ytManualTranscript">
-                  ⚠️ Is video ke automatic captions unavailable hain. Agar aapke paas transcript/notes text hai toh niche paste karein:
+                  ⚠️ Automatic captions are unavailable for this video. Paste a transcript or lecture notes below if you have them:
                 </label>
                 <textarea
                   id="ytManualTranscript"
@@ -177,28 +185,6 @@
               </div>
             </div>
           </div>
-
-        <div class="mode-section">
-          <label class="section-label">2. Choose Feature Mode</label>
-          <div class="mode-options">
-            <div class="mode-card active" data-mode="exact">
-              <span class="mode-ready-badge hidden">✓ Ready</span>
-              <div class="mode-icon">📝</div>
-              <div class="mode-info">
-                <strong>Exact Words & Recreated Diagram</strong>
-                <span>Literal transcription + auto-cropped clean diagrams</span>
-              </div>
-            </div>
-            <div class="mode-card" data-mode="mindmap">
-              <span class="mode-ready-badge hidden">✓ Ready</span>
-              <div class="mode-icon">🧠</div>
-              <div class="mode-info">
-                <strong>Efficient Notes & Mindmap</strong>
-                <span>Fast JSON-to-UI visual mindmap + crisp revision sheet</span>
-              </div>
-            </div>
-          </div>
-        </div>
 
         <button id="extractBtn">Generate Notes</button>
         <div id="stepProgressBar" class="step-progress-bar hidden" aria-live="polite">
@@ -248,8 +234,32 @@
           <button type="button" id="exportPdfBtn" class="btn-export-pdf">📄 Export PDF</button>
         </div>
 
+        <div id="extractorRevisionTabsBar" class="revision-tabs-bar" role="tablist" aria-label="Revision Toolkit">
+          <button type="button" class="revision-tab-pill active" data-rev-scope="extractor" data-rev-tab="notes">📝 Notes</button>
+          <button type="button" class="revision-tab-pill" data-rev-scope="extractor" data-rev-tab="summary_mindmap">🧠 Summary / Mindmap</button>
+          <button type="button" class="revision-tab-pill" data-rev-scope="extractor" data-rev-tab="flashcards">
+            🃏 Flashcards <span id="extractorFcBadge" class="rev-tab-badge hidden">0</span>
+          </button>
+          <button type="button" class="revision-tab-pill" data-rev-scope="extractor" data-rev-tab="cheatsheet">📋 Cheat Sheet</button>
+          <button type="button" class="revision-tab-pill" data-rev-scope="extractor" data-rev-tab="recall">🎯 Recall Q&A</button>
+        </div>
+
+        <div id="extractorRevisionPanel" class="revision-panel hidden"></div>
+
+        <div id="extractorNotesContentPanel">
+        <div id="saveChoiceBanner" class="save-choice-banner hidden" role="region" aria-label="Save updated content">
+          <div class="save-choice-content">
+            <strong id="saveChoiceTitle" class="save-choice-title">Save updated content</strong>
+            <p id="saveChoiceBody" class="save-choice-body"></p>
+          </div>
+          <div class="save-choice-actions">
+            <button type="button" id="btnUpdateExistingNote" class="btn-rev-primary">Update Existing Note</button>
+            <button type="button" id="btnSaveAsNewNote" class="btn-rev-secondary">Save as New Note</button>
+            <button type="button" id="btnKeepSavedVersion" class="btn-keep-saved">Keep Saved Version</button>
+          </div>
+        </div>
         <h3 class="output-heading">
-          Output (Niche notes par seedhe click karke edit kar sakte hain)
+          Notes (Click anywhere below to edit directly)
         </h3>
 
         <div class="output-wrapper">
@@ -278,10 +288,11 @@
           <div id="notesDisplay" class="notes-content-box" contenteditable="true">
             <div class="empty-state">
               <span class="icon">📄</span>
-              <p>Notes upload karke mode select karein, phir "Generate Output" par click karein.</p>
+              <p>Upload a file or paste a YouTube link, then click "Generate Notes".</p>
             </div>
           </div>
         </div>
+        </div><!-- /#extractorNotesContentPanel -->
         </div><!-- /#extractorView -->
 
         <!-- VIEW 2: DEDICATED SAVED NOTE VIEW -->
@@ -292,6 +303,7 @@
             </button>
             <div class="saved-note-badges">
               <span id="savedNoteSourceBadge" class="saved-source-badge">🖼️ Image</span>
+              <span id="savedNotePartialPill" class="saved-partial-pill hidden">Partial note</span>
               <a
                 id="savedNoteWatchLink"
                 class="btn-watch-lecture hidden"
@@ -327,32 +339,70 @@
               placeholder="Unit"
             />
             <button type="button" id="updateSavedNoteBtn" class="btn-save-note">💾 Update Note</button>
+            <button type="button" id="reextractSavedNoteBtn" class="btn-rev-secondary hidden" title="Re-extract from source">↻ Re-extract</button>
             <button type="button" id="exportSavedPdfBtn" class="btn-export-pdf">📄 Export PDF</button>
             <button type="button" id="deleteSavedNoteBtn" class="btn-delete-saved">🗑️ Delete</button>
           </div>
 
           <p id="savedNoteStatusText" class="saved-note-status"></p>
 
-          <div class="saved-note-tabs" role="tablist" aria-label="Saved Note Mode Tabs">
-            <button type="button" class="saved-mode-tab active" data-saved-mode="exact" role="tab">
-              📝 Exact Notes
-              <span class="saved-tab-badge hidden">✓ Ready</span>
-            </button>
-            <button type="button" class="saved-mode-tab" data-saved-mode="mindmap" role="tab">
-              🧠 Mindmap & Summary
-              <span class="saved-tab-badge hidden">✓ Ready</span>
-            </button>
+          <div id="savedPartialBanner" class="saved-partial-banner hidden" role="region" aria-label="Incomplete extraction">
+            <div class="saved-partial-content">
+              <strong class="partial-banner-title">Incomplete extraction</strong>
+              <p id="savedPartialBody" class="partial-banner-body"></p>
+            </div>
+            <button type="button" id="completeSavedNoteBtn" class="btn-rev-primary">Complete Note</button>
           </div>
 
+          <div id="savedRevisionTabsBar" class="revision-tabs-bar" role="tablist" aria-label="Saved Note Revision Toolkit">
+            <button type="button" class="revision-tab-pill active" data-rev-scope="saved" data-rev-tab="notes">📝 Notes</button>
+            <button type="button" class="revision-tab-pill" data-rev-scope="saved" data-rev-tab="summary_mindmap">🧠 Summary / Mindmap</button>
+            <button type="button" class="revision-tab-pill" data-rev-scope="saved" data-rev-tab="flashcards">
+              🃏 Flashcards <span id="savedFcBadge" class="rev-tab-badge hidden">0</span>
+            </button>
+            <button type="button" class="revision-tab-pill" data-rev-scope="saved" data-rev-tab="cheatsheet">📋 Cheat Sheet</button>
+            <button type="button" class="revision-tab-pill" data-rev-scope="saved" data-rev-tab="recall">🎯 Recall Q&A</button>
+          </div>
+
+          <div id="savedRevisionPanel" class="revision-panel hidden"></div>
+
+          <div id="savedNotesContentPanel">
           <div class="output-wrapper">
             <div id="savedVisualSlot" class="visual-slot hidden" contenteditable="false"></div>
             <div id="savedNotesDisplay" class="notes-content-box" contenteditable="true"></div>
           </div>
+          </div><!-- /#savedNotesContentPanel -->
         </div><!-- /#savedNoteView -->
       </div>
     </main>
   </div>
 
+  <!-- MODAL: BULK EMPTY FOLDERS CLEANUP -->
+  <div id="emptyFoldersModal" class="vs-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="emptyFoldersModalTitle">
+    <div class="vs-modal-card">
+      <h3 id="emptyFoldersModalTitle" class="vs-modal-title">Empty folders</h3>
+      <p class="vs-modal-desc">Select the empty folders you would like to remove. Folders with notes or subfolders are never listed here.</p>
+      <div id="emptyFoldersChecklist" class="empty-folders-checklist"></div>
+      <div class="vs-modal-actions">
+        <button type="button" id="cancelEmptyFoldersModalBtn" class="btn-rev-secondary">Cancel</button>
+        <button type="button" id="confirmDeleteEmptyFoldersBtn" class="btn-rev-primary">Delete Selected</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: SINGLE EMPTY FOLDER PROMPT -->
+  <div id="singleEmptyFolderModal" class="vs-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="singleEmptyFolderTitle">
+    <div class="vs-modal-card">
+      <h3 id="singleEmptyFolderTitle" class="vs-modal-title">Empty folder</h3>
+      <p id="singleEmptyFolderBody" class="vs-modal-desc"></p>
+      <div class="vs-modal-actions">
+        <button type="button" id="keepSingleEmptyFolderBtn" class="btn-rev-secondary">Keep Folder</button>
+        <button type="button" id="deleteSingleEmptyFolderBtn" class="btn-rev-primary">Delete Folder</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="appToast" class="app-toast hidden" role="status" aria-live="polite"></div>
   <script src="app.js"></script>
 </body>
 </html>

@@ -17,6 +17,10 @@ from backend.ai_service import (
     get_pdf_info,
     extract_text_notes,
     generate_mindmap_json,
+    generate_flashcards_from_note,
+    generate_cheatsheet_from_note,
+    generate_recall_qa_from_note,
+    generate_summary_mindmap_from_note,
 )
 from backend.database import (
     init_db,
@@ -26,7 +30,20 @@ from backend.database import (
     update_note,
     list_notes,
     get_note_by_id,
+    find_latest_note_by_source,
     delete_note,
+    update_folder,
+    list_empty_folders,
+    delete_folder_if_empty,
+    cleanup_empty_folders,
+    get_note_revision,
+    replace_flashcards,
+    add_flashcard,
+    delete_flashcard,
+    upsert_cheatsheet,
+    replace_recall_questions,
+    update_recall_question_status,
+    upsert_summary_mindmap,
 )
 from backend.youtube_service import (
     extract_video_id,
@@ -107,21 +124,39 @@ except Exception as db_init_err:
 
 
 class FolderCreate(BaseModel):
-    subject: str
-    unit: str
+    subject: str = "General"
+    unit: str = "Unit 1"
+    name: Optional[str] = None
+    parent_id: Optional[int] = None
+
+
+class FolderUpdate(BaseModel):
+    name: Optional[str] = None
+    subject: Optional[str] = None
+    unit: Optional[str] = None
+    parent_id: Optional[int] = None
+    update_parent: bool = False
+
+
+class FolderCleanupRequest(BaseModel):
+    folder_ids: list[int] = []
 
 
 class NotePayload(BaseModel):
-    title: str
-    subject: str = "General"
-    unit: str = "Unit 1"
-    source_type: str = "image"
-    source_ref: str = ""
-    exact_html: Optional[str] = ""
+    title: Optional[str] = None
+    subject: Optional[str] = None
+    unit: Optional[str] = None
+    source_type: Optional[str] = None
+    source_ref: Optional[str] = None
+    exact_html: Optional[str] = None
+    html_content: Optional[str] = None
     exact_diagrams: list[Any] = []
-    mindmap_html: Optional[str] = ""
-    mindmap_json: Optional[Union[str, dict[str, Any], list[Any]]] = ""
+    mindmap_html: Optional[str] = None
+    mindmap_json: Optional[Union[str, dict[str, Any], list[Any]]] = None
     mindmap_data: Optional[Union[str, dict[str, Any], list[Any]]] = None
+    is_partial: Optional[bool] = None
+    completed_chunks: Optional[int] = None
+    total_chunks: Optional[int] = None
 
 
 class YouTubeUrlRequest(BaseModel):
@@ -133,6 +168,35 @@ class YouTubeExtractRequest(BaseModel):
     mode: str = "exact"
     output_lang: str = "english"
     manual_transcript: Optional[str] = ""
+
+
+class FlashcardGenerateRequest(BaseModel):
+    count: int = 12
+    regenerate: bool = False
+
+
+class FlashcardCreateRequest(BaseModel):
+    front: str
+    back: str
+    hint: str = ""
+    difficulty: str = "medium"
+
+
+class CheatsheetGenerateRequest(BaseModel):
+    regenerate: bool = False
+
+
+class RecallGenerateRequest(BaseModel):
+    count: int = 10
+    regenerate: bool = False
+
+
+class RecallStatusRequest(BaseModel):
+    status: str
+
+
+class SummaryMindmapGenerateRequest(BaseModel):
+    regenerate: bool = False
 
 app.add_middleware(
     CORSMiddleware,
@@ -588,11 +652,70 @@ def get_folders_endpoint():
 @app.post("/folders")
 def create_folder_endpoint(payload: FolderCreate):
     try:
-        folder = ensure_folder(payload.subject, payload.unit)
+        clean_subject = (payload.subject or "").strip() or "General"
+        clean_unit = (payload.name or payload.unit or "").strip() or "Unit 1"
+        if payload.parent_id is not None and not payload.subject:
+            clean_subject = f"Sub_{payload.parent_id}"
+        folder = ensure_folder(clean_subject, clean_unit, parent_id=payload.parent_id)
         return {"status": "success", "folder": folder}
+    except ValueError as ve:
+        return JSONResponse(status_code=400, content={"status": "error", "message": str(ve)})
     except Exception as e:
         traceback.print_exc()
-        return {"status": "error", "message": str(e)}
+        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+
+
+@app.get("/folders/empty")
+def get_empty_folders_endpoint():
+    try:
+        empty = list_empty_folders()
+        return {"status": "success", "folders": empty, "count": len(empty)}
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"status": "error", "message": str(e), "folders": []})
+
+
+@app.post("/folders/cleanup")
+def cleanup_empty_folders_endpoint(payload: FolderCleanupRequest):
+    try:
+        res = cleanup_empty_folders(payload.folder_ids)
+        return {"status": "success", **res}
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+
+
+@app.put("/folders/{folder_id}")
+def update_folder_endpoint(folder_id: int, payload: FolderUpdate):
+    try:
+        updated = update_folder(
+            folder_id,
+            name=payload.name,
+            subject=payload.subject,
+            unit=payload.unit,
+            parent_id=payload.parent_id,
+            update_parent=payload.update_parent,
+        )
+        if not updated:
+            return JSONResponse(status_code=404, content={"status": "error", "message": f"Folder {folder_id} not found."})
+        return {"status": "success", "folder": updated}
+    except ValueError as ve:
+        return JSONResponse(status_code=400, content={"status": "error", "message": str(ve)})
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+
+
+@app.delete("/folders/{folder_id}")
+def delete_folder_endpoint(folder_id: int):
+    try:
+        res = delete_folder_if_empty(folder_id)
+        return {"status": "success", **res}
+    except ValueError as ve:
+        return JSONResponse(status_code=400, content={"status": "error", "message": str(ve)})
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
 
 
 # ================= PHASE 5: YOUTUBE VIDEO-TO-NOTES =================
@@ -753,12 +876,26 @@ def list_notes_endpoint(
         return {"status": "error", "message": str(e), "notes": []}
 
 
+@app.get("/notes-lookup")
+def lookup_note_by_source_endpoint(source_type: str = "", source_ref: str = ""):
+    """Find the most recently updated saved note matching a non-empty source_ref and source_type."""
+    try:
+        clean_ref = (source_ref or "").strip()
+        if not clean_ref:
+            return {"status": "success", "match": None}
+        match = find_latest_note_by_source(source_type, clean_ref)
+        return {"status": "success", "match": match}
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"status": "error", "message": str(e), "match": None})
+
+
 @app.get("/notes/{note_id}")
 def get_note_endpoint(note_id: int):
     try:
         note = get_note_by_id(note_id)
         if not note:
-            return {"status": "error", "message": f"Note {note_id} nahi mila."}
+            return {"status": "error", "message": f"Note {note_id} not found."}
         return {"status": "success", "note": note}
     except Exception as e:
         traceback.print_exc()
@@ -1066,13 +1203,62 @@ def youtube_generate_visual_endpoint(payload: YouTubeExtractRequest):
 @app.put("/notes/{note_id}")
 def update_note_endpoint(note_id: int, payload: NotePayload):
     try:
-        updated = update_note(note_id, payload.model_dump())
+        existing = get_note_by_id(note_id)
+        if not existing:
+            return JSONResponse(
+                status_code=404,
+                content={
+                    "status": "error",
+                    "message": f"Note {note_id} was not found. It may have been deleted.",
+                },
+            )
+
+        data = payload.model_dump()
+        merged_html = data.get("exact_html")
+        if merged_html is None and data.get("html_content") is not None:
+            merged_html = data.get("html_content")
+        if merged_html is None:
+            merged_html = existing.get("exact_html", "")
+
+        merged_payload = {
+            "title": (data.get("title") or "").strip() or existing.get("title") or "Untitled Note",
+            "subject": (data.get("subject") or "").strip() or existing.get("subject") or "General",
+            "unit": (data.get("unit") or "").strip() or existing.get("unit") or "Unit 1",
+            "source_type": (data.get("source_type") or "").strip() or existing.get("source_type") or "image",
+            "source_ref": data.get("source_ref") if data.get("source_ref") not in (None, "") else existing.get("source_ref", ""),
+            "exact_html": merged_html,
+            "exact_diagrams": data.get("exact_diagrams") if data.get("exact_diagrams") else existing.get("exact_diagrams", []),
+            "mindmap_html": data.get("mindmap_html") if data.get("mindmap_html") is not None else existing.get("mindmap_html", ""),
+            "mindmap_json": data.get("mindmap_json") if data.get("mindmap_json") is not None else existing.get("mindmap_json", ""),
+            "mindmap_data": data.get("mindmap_data") if data.get("mindmap_data") is not None else existing.get("mindmap_data"),
+            "is_partial": data.get("is_partial") if data.get("is_partial") is not None else existing.get("is_partial", False),
+            "completed_chunks": data.get("completed_chunks") if data.get("completed_chunks") is not None else existing.get("completed_chunks", 0),
+            "total_chunks": data.get("total_chunks") if data.get("total_chunks") is not None else existing.get("total_chunks", 0),
+        }
+
+        updated = update_note(note_id, merged_payload)
         if not updated:
-            return {"status": "error", "message": f"Note {note_id} update karne ke liye nahi mila."}
-        return {"status": "success", "id": note_id, "message": "Note updated successfully."}
+            return JSONResponse(
+                status_code=404,
+                content={"status": "error", "message": f"Note {note_id} was not found."},
+            )
+
+        rev = get_note_revision(note_id)
+        has_revision_tools = bool(
+            rev.get("flashcards")
+            or rev.get("cheatsheet")
+            or rev.get("recall_questions")
+            or rev.get("summary_mindmap")
+        )
+        return {
+            "status": "success",
+            "id": note_id,
+            "has_revision_tools": has_revision_tools,
+            "message": "Note updated successfully.",
+        }
     except Exception as e:
         traceback.print_exc()
-        return {"status": "error", "message": str(e)}
+        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
 
 
 # ================= PHASE 5: YOUTUBE VIDEO-TO-NOTES =================
@@ -1222,13 +1408,17 @@ def youtube_generate_visual_endpoint(payload: YouTubeExtractRequest):
 @app.delete("/notes/{note_id}")
 def delete_note_endpoint(note_id: int):
     try:
-        deleted = delete_note(note_id)
-        if not deleted:
-            return {"status": "error", "message": f"Note {note_id} delete karne ke liye nahi mila."}
-        return {"status": "success", "message": "Note deleted successfully."}
+        res = delete_note(note_id)
+        if not res.get("deleted"):
+            return JSONResponse(status_code=404, content={"status": "error", "message": f"Note {note_id} not found to delete."})
+        return {
+            "status": "success",
+            "message": "Note deleted successfully.",
+            "emptied_folder": res.get("emptied_folder"),
+        }
     except Exception as e:
         traceback.print_exc()
-        return {"status": "error", "message": str(e)}
+        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
 
 
 # ================= PHASE 5: YOUTUBE VIDEO-TO-NOTES =================
@@ -1421,7 +1611,7 @@ async def extract_media_endpoint(
                     tmp.write(chunk)
 
             if total_bytes == 0:
-                raise ValueError("Uploaded media file khali hai.")
+                raise ValueError("Uploaded media file is empty.")
 
             html_content = process_uploaded_media_with_gemini(
                 file_path=temp_path,
@@ -1453,7 +1643,7 @@ async def extract_media_endpoint(
 
             file_bytes = b"".join(chunks)
             if not file_bytes:
-                raise ValueError("Uploaded file khali hai.")
+                raise ValueError("Uploaded file is empty.")
 
             if category in {"pdf", "image"}:
                 text_result = extract_text_notes(
@@ -1632,7 +1822,7 @@ async def extract_media_stream_endpoint(
                         )
                     tmp.write(chunk)
             if total_bytes == 0:
-                raise ValueError("Uploaded file khali hai.")
+                raise ValueError("Uploaded file is empty.")
         else:
             chunks_buf = []
             while True:
@@ -1647,7 +1837,7 @@ async def extract_media_stream_endpoint(
                 chunks_buf.append(chunk)
             file_bytes = b"".join(chunks_buf)
             if not file_bytes:
-                raise ValueError("Uploaded file khali hai.")
+                raise ValueError("Uploaded file is empty.")
     except MediaSizeLimitError as size_err:
         if temp_path and os.path.exists(temp_path):
             try:
@@ -2088,3 +2278,268 @@ async def extract_media_stream_endpoint(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+# ================= PHASE 6: ACTIVE REVISION TOOLKIT ENDPOINTS =================
+REVISION_AI_TIMEOUT_SECONDS = 110
+
+
+def _get_note_source_html(note: dict) -> str:
+    try:
+        exact = str(note.get("exact_html") or "").strip()
+        mindmap = str(note.get("mindmap_html") or "").strip()
+        return exact or mindmap
+    except Exception:
+        return ""
+
+
+@app.get("/notes/{note_id}/revision")
+def get_note_revision_endpoint(note_id: int):
+    """Return cached flashcards, cheatsheet, recall Q&A, and stats for a saved note."""
+    try:
+        note = get_note_by_id(note_id)
+        if not note:
+            return JSONResponse(status_code=404, content={"status": "error", "message": f"Note {note_id} not found."})
+        revision = get_note_revision(note_id)
+        return {"status": "success", "note_id": note_id, **revision}
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+
+
+@app.post("/notes/{note_id}/flashcards/generate")
+async def generate_flashcards_endpoint(note_id: int, payload: FlashcardGenerateRequest):
+    """Generate (or return cached) flashcards for a saved note."""
+    try:
+        note = get_note_by_id(note_id)
+        if not note:
+            return JSONResponse(status_code=404, content={"status": "error", "message": f"Note {note_id} not found."})
+
+        existing = get_note_revision(note_id)
+        if existing["flashcards"] and not payload.regenerate:
+            return {"status": "success", "note_id": note_id, "cached": True, "truncated_input": False, **existing}
+
+        source_html = _get_note_source_html(note)
+        if not source_html:
+            return JSONResponse(status_code=400, content={"status": "error", "message": "Note has no text content to generate flashcards from."})
+
+        safe_count = max(5, min(int(payload.count or 12), 30))
+        gen_result = await asyncio.wait_for(
+            asyncio.to_thread(generate_flashcards_from_note, note.get("title", "Study Note"), source_html, safe_count),
+            timeout=REVISION_AI_TIMEOUT_SECONDS,
+        )
+        replace_flashcards(note_id, gen_result.get("cards", []))
+        updated = get_note_revision(note_id)
+        return {
+            "status": "success",
+            "note_id": note_id,
+            "cached": False,
+            "truncated_input": bool(gen_result.get("truncated_input", False)),
+            **updated,
+        }
+    except asyncio.TimeoutError:
+        return JSONResponse(status_code=504, content={"status": "error", "message": "Flashcard generation timed out after 110s. Please try again."})
+    except ValueError as ve:
+        return JSONResponse(status_code=400, content={"status": "error", "message": str(ve)})
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+
+
+@app.post("/notes/{note_id}/flashcards")
+def create_custom_flashcard_endpoint(note_id: int, payload: FlashcardCreateRequest):
+    """Add a custom user flashcard to a saved note."""
+    try:
+        note = get_note_by_id(note_id)
+        if not note:
+            return JSONResponse(status_code=404, content={"status": "error", "message": f"Note {note_id} not found."})
+        card = add_flashcard(note_id, payload.front, payload.back, payload.hint, payload.difficulty)
+        updated = get_note_revision(note_id)
+        return {"status": "success", "card": card, **updated}
+    except ValueError as ve:
+        return JSONResponse(status_code=400, content={"status": "error", "message": str(ve)})
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+
+
+@app.delete("/flashcards/{card_id}")
+def delete_flashcard_endpoint(card_id: int):
+    """Delete a single flashcard by id."""
+    try:
+        deleted = delete_flashcard(card_id)
+        if not deleted:
+            return JSONResponse(status_code=404, content={"status": "error", "message": f"Flashcard {card_id} not found."})
+        return {"status": "success", "deleted_id": card_id}
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+
+
+@app.post("/notes/{note_id}/cheatsheet/generate")
+async def generate_cheatsheet_endpoint(note_id: int, payload: CheatsheetGenerateRequest):
+    """Generate (or return cached) Quick Revision Cheat Sheet for a saved note."""
+    try:
+        note = get_note_by_id(note_id)
+        if not note:
+            return JSONResponse(status_code=404, content={"status": "error", "message": f"Note {note_id} not found."})
+
+        existing = get_note_revision(note_id)
+        if existing["cheatsheet"] and not payload.regenerate:
+            return {"status": "success", "note_id": note_id, "cached": True, "truncated_input": False, **existing}
+
+        source_html = _get_note_source_html(note)
+        if not source_html:
+            return JSONResponse(status_code=400, content={"status": "error", "message": "Note has no text content to generate a Cheat Sheet from."})
+
+        gen_result = await asyncio.wait_for(
+            asyncio.to_thread(generate_cheatsheet_from_note, note.get("title", "Study Note"), source_html),
+            timeout=REVISION_AI_TIMEOUT_SECONDS,
+        )
+        upsert_cheatsheet(note_id, gen_result.get("html_content", ""))
+        updated = get_note_revision(note_id)
+        return {
+            "status": "success",
+            "note_id": note_id,
+            "cached": False,
+            "truncated_input": bool(gen_result.get("truncated_input", False)),
+            **updated,
+        }
+    except asyncio.TimeoutError:
+        return JSONResponse(status_code=504, content={"status": "error", "message": "Cheat Sheet generation timed out after 110s. Please try again."})
+    except ValueError as ve:
+        return JSONResponse(status_code=400, content={"status": "error", "message": str(ve)})
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+
+
+@app.post("/notes/{note_id}/recall-qa/generate")
+async def generate_recall_qa_endpoint(note_id: int, payload: RecallGenerateRequest):
+    """Generate (or return cached) Recall Q&A items for a saved note."""
+    try:
+        note = get_note_by_id(note_id)
+        if not note:
+            return JSONResponse(status_code=404, content={"status": "error", "message": f"Note {note_id} not found."})
+
+        existing = get_note_revision(note_id)
+        if existing["recall_questions"] and not payload.regenerate:
+            return {"status": "success", "note_id": note_id, "cached": True, "truncated_input": False, **existing}
+
+        source_html = _get_note_source_html(note)
+        if not source_html:
+            return JSONResponse(status_code=400, content={"status": "error", "message": "Note has no text content to generate Recall Q&A from."})
+
+        safe_count = max(5, min(int(payload.count or 10), 20))
+        gen_result = await asyncio.wait_for(
+            asyncio.to_thread(generate_recall_qa_from_note, note.get("title", "Study Note"), source_html, safe_count),
+            timeout=REVISION_AI_TIMEOUT_SECONDS,
+        )
+        replace_recall_questions(note_id, gen_result.get("questions", []))
+        updated = get_note_revision(note_id)
+        return {
+            "status": "success",
+            "note_id": note_id,
+            "cached": False,
+            "truncated_input": bool(gen_result.get("truncated_input", False)),
+            **updated,
+        }
+    except asyncio.TimeoutError:
+        return JSONResponse(status_code=504, content={"status": "error", "message": "Recall Q&A generation timed out after 110s. Please try again."})
+    except ValueError as ve:
+        return JSONResponse(status_code=400, content={"status": "error", "message": str(ve)})
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+
+
+@app.post("/recall-qa/{qa_id}/status")
+def update_recall_status_endpoint(qa_id: int, payload: RecallStatusRequest):
+    """Update a recall question's status ('pending' | 'got_it' | 'review_again') and return stats."""
+    try:
+        updated_item = update_recall_question_status(qa_id, payload.status)
+        if not updated_item:
+            return JSONResponse(status_code=404, content={"status": "error", "message": f"Recall question {qa_id} not found."})
+        revision = get_note_revision(int(updated_item["note_id"]))
+        return {"status": "success", "item": updated_item, "stats": revision["stats"]}
+    except ValueError as ve:
+        return JSONResponse(status_code=400, content={"status": "error", "message": str(ve)})
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+
+
+@app.post("/notes/{note_id}/summary-mindmap/generate")
+async def generate_summary_mindmap_endpoint(note_id: int, payload: SummaryMindmapGenerateRequest):
+    """Generate (or return cached) Summary & Mindmap for a saved note."""
+    try:
+        note = get_note_by_id(note_id)
+        if not note:
+            return JSONResponse(status_code=404, content={"status": "error", "message": f"Note {note_id} not found."})
+
+        existing = get_note_revision(note_id)
+        if existing.get("summary_mindmap") and not payload.regenerate:
+            return {
+                "status": "success",
+                "note_id": note_id,
+                "cached": True,
+                "truncated_input": bool(existing["summary_mindmap"].get("truncated_input", False)),
+                **existing,
+            }
+
+        source_html = _get_note_source_html(note)
+        if not source_html:
+            return JSONResponse(
+                status_code=400,
+                content={"status": "error", "message": "Note has no text content to generate a summary and mindmap from."},
+            )
+
+        gen_result = await asyncio.wait_for(
+            asyncio.to_thread(generate_summary_mindmap_from_note, note.get("title", "Study Note"), source_html),
+            timeout=REVISION_AI_TIMEOUT_SECONDS,
+        )
+        upsert_summary_mindmap(
+            note_id,
+            gen_result.get("summary_html", ""),
+            gen_result.get("mindmap", {}),
+            bool(gen_result.get("truncated_input", False)),
+        )
+        updated = get_note_revision(note_id)
+        return {
+            "status": "success",
+            "note_id": note_id,
+            "cached": False,
+            "truncated_input": bool(gen_result.get("truncated_input", False)),
+            **updated,
+        }
+    except asyncio.TimeoutError:
+        return JSONResponse(
+            status_code=504,
+            content={"status": "error", "message": "Summary & Mindmap generation timed out after 110s. Please try again."},
+        )
+    except ValueError as ve:
+        return JSONResponse(status_code=400, content={"status": "error", "message": str(ve)})
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+
+
+
+# ================= FRONTEND STATIC MOUNT =================
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon_no_content():
+    try:
+        from fastapi import Response
+        return Response(status_code=204)
+    except Exception:
+        return JSONResponse(status_code=204, content=None)
+
+
+FRONTEND_DIR = BASE_DIR.parent / "frontend"
+try:
+    if (FRONTEND_DIR / "index.html").exists():
+        app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="frontend")
+    else:
+        print(f"Frontend mount skipped: {FRONTEND_DIR / 'index.html'} not found.", flush=True)
+except Exception as frontend_mount_err:
+    print(f"Frontend StaticFiles mount warning: {frontend_mount_err}", flush=True)

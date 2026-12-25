@@ -23,7 +23,7 @@ GEMINI_REQUEST_TIMEOUT_MS = 100_000  # 100s hard HTTP timeout per attempt
 try:
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
-        raise ValueError("GEMINI_API_KEY .env file mein nahi mili.")
+        raise ValueError("GEMINI_API_KEY was not found in your .env file.")
     client = genai.Client(
         api_key=api_key,
         http_options=types.HttpOptions(
@@ -39,15 +39,15 @@ except Exception as e:
 def test_gemini() -> str:
     try:
         if client is None:
-            raise RuntimeError("Gemini client initialize nahi hua hai. Apni .env API key check karein.")
+            raise RuntimeError("Gemini client is not initialized. Check your .env API key.")
         response = client.models.generate_content(
             model="gemini-3.1-flash-lite",
-            contents="VidyaSetu-AI app ke liye ek short welcome message likho."
+            contents="Write a short welcome message for the VidyaSetu-AI app."
         )
         return response.text
     except Exception as e:
         print(f"test_gemini error: {e}", flush=True)
-        return f"AI connection test fail hua: {str(e)}"
+        return f"AI connection test failed: {str(e)}"
 
 
 def _strip_code_fences(raw_text: str) -> str:
@@ -115,7 +115,7 @@ def _call_model_with_fallback(
     status_callback=None,
 ):
     if client is None:
-        raise RuntimeError("Gemini client ready nahi hai. .env mein GEMINI_API_KEY check karein.")
+        raise RuntimeError("Gemini client is not ready. Please check GEMINI_API_KEY in your .env file.")
 
     # Ensure no empty Part.from_bytes or empty strings
     clean_parts = [p for p in (parts or []) if p is not None and (not isinstance(p, str) or p.strip() != "")]
@@ -220,12 +220,12 @@ def _call_model_with_fallback(
                     _notify(f"{model_name} failed — trying fallback model...")
                 break
 
-    raise last_error if last_error else RuntimeError(f"[{task_label}] Saare AI models fail ho gaye.")
+    raise last_error if last_error else RuntimeError(f"[{task_label}] All AI models failed.")
 
 
 def _build_file_parts(files_data: list, prompt: str) -> list:
     if not files_data:
-        raise ValueError("Koi bhi file upload nahi hui hai.")
+        raise ValueError("No files were uploaded.")
     parts = [
         types.Part.from_bytes(data=file_bytes, mime_type=mime_type)
         for file_bytes, mime_type in files_data
@@ -239,10 +239,10 @@ def get_pdf_info(file_bytes: bytes) -> dict:
     doc = None
     try:
         if fitz is None:
-            raise RuntimeError("PyMuPDF (pymupdf) install nahi hai.")
+            raise RuntimeError("PyMuPDF (pymupdf) is not installed.")
         doc = fitz.open(stream=file_bytes, filetype="pdf")
         if doc.is_encrypted:
-            raise ValueError("Yeh PDF password-protected/encrypted hai. Pehle password hata kar upload karein.")
+            raise ValueError("This PDF is password-protected. Please remove the password and upload again.")
 
         total_pages = doc.page_count
         sample_count = min(5, total_pages)
@@ -260,7 +260,7 @@ def get_pdf_info(file_bytes: bytes) -> dict:
         raise
     except Exception as e:
         traceback.print_exc()
-        raise ValueError(f"PDF read karne mein error: {str(e)}")
+        raise ValueError(f"Error reading PDF: {str(e)}")
     finally:
         if doc is not None:
             doc.close()
@@ -466,7 +466,7 @@ def extract_pdf_page_range(
     """Extract only [start_page, end_page] from PDFs using Smart Digital-vs-Scanned Fast Path."""
     try:
         if not files_data:
-            raise ValueError("Koi bhi file upload nahi hui hai.")
+            raise ValueError("No files were uploaded.")
 
         items = []
         total_pages = 0
@@ -482,7 +482,7 @@ def extract_pdf_page_range(
                 has_pdf = True
                 if fitz is None:
                     raise RuntimeError(
-                        "PyMuPDF (pymupdf) install nahi hai. PDF read karne ke liye '.venv\\Scripts\\python.exe -m pip install pymupdf' run karein."
+                        "PyMuPDF (pymupdf) is not installed. Run '.venv\\Scripts\\python.exe -m pip install pymupdf' to read PDFs."
                     )
 
                 doc = None
@@ -490,7 +490,7 @@ def extract_pdf_page_range(
                     doc = fitz.open(stream=file_bytes, filetype="pdf")
                     if doc.is_encrypted:
                         raise ValueError(
-                            "Yeh PDF password-protected/encrypted hai. Pehle password hata kar upload karein."
+                            "This PDF is password-protected. Please remove the password and upload again."
                         )
 
                     doc_total = doc.page_count
@@ -532,7 +532,7 @@ def extract_pdf_page_range(
                 except ValueError:
                     raise
                 except Exception as pdf_err:
-                    raise ValueError(f"PDF file corrupt ya unreadable hai: {str(pdf_err)}")
+                    raise ValueError(f"PDF file is corrupted or unreadable: {str(pdf_err)}")
                 finally:
                     if doc is not None:
                         doc.close()
@@ -570,7 +570,7 @@ def _prepare_mindmap_inputs(
     """Prepare either fast digital text or up to 15 evenly-spaced rendered pages for Mindmap mode."""
     try:
         if not files_data:
-            raise ValueError("Koi bhi file upload nahi hui hai.")
+            raise ValueError("No files were uploaded.")
 
         has_pdf = any(
             (mime == "application/pdf") or bool(b and b[:4] == b"%PDF")
@@ -591,7 +591,7 @@ def _prepare_mindmap_inputs(
             }
 
         if fitz is None:
-            raise RuntimeError("PyMuPDF (pymupdf) install nahi hai.")
+            raise RuntimeError("PyMuPDF (pymupdf) is not installed.")
 
         all_text_chunks = []
         total_pages = 0
@@ -669,8 +669,8 @@ def _prepare_mindmap_inputs(
                     doc.close()
 
         sample_notice = (
-            f"Note: Scanned PDF ke {range_count} pages mein se 15 evenly-spaced pages se overview banaya gaya hai. "
-            "Deeper detail ke liye chhota chapter range (e.g., 15–20 pages) select karein."
+            f"Note: Sampled 15 evenly-spaced pages out of {range_count} pages from the scanned PDF. "
+            "Select a smaller chapter range (e.g., 15–20 pages) for deeper detail."
             if was_sampled
             else ""
         )
@@ -696,7 +696,7 @@ def extract_text_notes(
         if mode == "exact":
             items, meta = extract_pdf_page_range(files_data, start_page=start_page, end_page=end_page)
             if not items:
-                raise ValueError("Koi valid image ya PDF page process nahi ho paaya.")
+                raise ValueError("Could not process any valid image or PDF page.")
 
             total_doc_pages = meta.get("total_pages", len(items))
             show_page_headers = total_doc_pages > 1 or len(items) > 1
@@ -766,7 +766,7 @@ def extract_text_notes(
                         )
                         parsed = _parse_json_safely(raw_text)
                         if not isinstance(parsed, dict) or "content_html" not in parsed:
-                            raise ValueError("Exact text extraction JSON mein content_html missing hai.")
+                            raise ValueError("Exact text extraction response is missing content_html.")
 
                         if show_page_headers:
                             html_chunks.append(f'<div class="page-divider"><span>{page_label}</span></div>')
@@ -1078,10 +1078,420 @@ def generate_mindmap_json(
         parsed = _parse_json_safely(raw_text)
 
         if not isinstance(parsed, dict) or not parsed.get("branches"):
-            raise ValueError("Mindmap JSON mein branches missing hain.")
+            raise ValueError("Mindmap JSON is missing branches.")
         if meta.get("was_sampled"):
             parsed["_sample_notice"] = meta.get("sample_notice", "")
         return parsed
+    except Exception as e:
+        traceback.print_exc()
+        raise e
+
+
+
+# ================= PHASE 6: ACTIVE REVISION TOOLKIT GENERATORS =================
+REVISION_MODELS = ["gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
+GEMINI_REVISION_TIMEOUT_MS = 90_000
+
+
+def _extract_clean_note_text(note_html: str, max_chars: int = 45000) -> tuple[str, bool]:
+    """Strip HTML tags/scripts/styles/images into clean readable text; balance-sample if > max_chars."""
+    try:
+        raw = str(note_html or "")
+        if not raw.strip():
+            return "", False
+
+        # Remove <script>, <style>, <noscript>, <svg>, and <img> tags (avoid huge base64 strings)
+        cleaned = re.sub(r"<(script|style|noscript|svg)\b[^>]*>[\s\S]*?</\1>", " ", raw, flags=re.IGNORECASE)
+        cleaned = re.sub(r"<img\b[^>]*>", " ", cleaned, flags=re.IGNORECASE)
+
+        # Preserve structural breaks for headings, paragraphs, list items, and table rows/cells
+        cleaned = re.sub(r"<(?:br|hr)\s*/?>", "\n", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"</(?:h[1-6]|p|div|li|tr|figure|blockquote)>", "\n", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"<(?:td|th)\b[^>]*>", " | ", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"<li\b[^>]*>", "• ", cleaned, flags=re.IGNORECASE)
+
+        # Strip remaining tags and unescape entities
+        cleaned = re.sub(r"<[^>]+>", "", cleaned)
+        cleaned = html.unescape(cleaned)
+
+        # Normalize excessive blank lines/spaces while preserving line structure
+        lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in cleaned.splitlines()]
+        non_empty = [ln for ln in lines if ln]
+        plain_text = "\n".join(non_empty).strip()
+
+        if len(plain_text) <= max_chars:
+            return plain_text, False
+
+        # Balanced representative sample: beginning (~40%), middle (~30%), end (~30%)
+        head_len = int(max_chars * 0.4)
+        mid_len = int(max_chars * 0.3)
+        tail_len = max_chars - head_len - mid_len
+        mid_start = max(head_len, (len(plain_text) // 2) - (mid_len // 2))
+
+        sampled = (
+            plain_text[:head_len].rstrip()
+            + "\n\n[... middle section sampled ...]\n\n"
+            + plain_text[mid_start : mid_start + mid_len].strip()
+            + "\n\n[... concluding section ...]\n\n"
+            + plain_text[-tail_len:].lstrip()
+        )
+        return sampled, True
+    except Exception as e:
+        print(f"_extract_clean_note_text error: {e}", flush=True)
+        fallback = re.sub(r"<[^>]+>", " ", str(note_html or "")).strip()
+        return fallback[:max_chars], len(fallback) > max_chars
+
+
+def _sanitize_cheatsheet_html(raw_html: str) -> str:
+    """Strip unsafe tags, event handlers, and outer <html>/<body> wrappers from Cheat Sheet HTML."""
+    try:
+        cleaned = _strip_code_fences(raw_html or "")
+        cleaned = re.sub(r"</?(?:html|head|body|!DOCTYPE)[^>]*>", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"<(script|iframe|object|embed|style|link|meta)\b[^>]*>[\s\S]*?</\1>", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"<(script|iframe|object|embed|link|meta)\b[^>]*/?>", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s+on[a-z]+\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+)", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"(href|src)\s*=\s*([\"'])\s*javascript:[^\"']*\2", r"\1=\2#\2", cleaned, flags=re.IGNORECASE)
+        return cleaned.strip()
+    except Exception as e:
+        print(f"_sanitize_cheatsheet_html error: {e}", flush=True)
+        return f"<p>{html.escape(str(raw_html or ''))}</p>"
+
+
+def _call_revision_gemini(
+    prompt: str,
+    task_label: str,
+    max_output_tokens: int = 3200,
+    expect_json: bool = False,
+) -> str:
+    """Call Gemini with explicit 90s timeout and max 1 transient retry per model for Phase 6 tools."""
+    if client is None:
+        raise RuntimeError("Gemini client is not ready. Please check GEMINI_API_KEY in your .env file.")
+
+    last_error = None
+    for model_name in REVISION_MODELS:
+        use_json_mime = bool(expect_json)
+        transient_retried = False
+
+        for attempt in range(1, 3):
+            start = time.time()
+            try:
+                print(f"[{task_label}] Attempt {attempt} with {model_name} (timeout_ms={GEMINI_REVISION_TIMEOUT_MS})", flush=True)
+                config_kwargs = {
+                    "temperature": 0.2,
+                    "max_output_tokens": max_output_tokens,
+                    "http_options": types.HttpOptions(
+                        timeout=GEMINI_REVISION_TIMEOUT_MS,
+                        retry_options=types.HttpRetryOptions(attempts=1),
+                    ),
+                }
+                if use_json_mime:
+                    config_kwargs["response_mime_type"] = "application/json"
+
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=[prompt],
+                    config=types.GenerateContentConfig(**config_kwargs),
+                )
+                elapsed = round(time.time() - start, 2)
+                print(f"[{task_label}] Success with {model_name} in {elapsed}s", flush=True)
+                return response.text or ""
+            except Exception as e:
+                elapsed = round(time.time() - start, 2)
+                err_str = str(e).upper()
+                print(f"[{task_label}] {model_name} attempt {attempt} failed after {elapsed}s: {e}", flush=True)
+                last_error = e
+
+                if ("400" in err_str or "INVALID_ARGUMENT" in err_str) and use_json_mime:
+                    use_json_mime = False
+                    continue
+
+                if any(k in err_str for k in ("TIMEOUT", "TIMED OUT", "DEADLINE_EXCEEDED")):
+                    break
+
+                if any(k in err_str for k in ("429", "RESOURCE_EXHAUSTED", "503", "UNAVAILABLE")) and not transient_retried:
+                    transient_retried = True
+                    time.sleep(2.0)
+                    continue
+
+                break
+
+    raise last_error if last_error else RuntimeError(f"[{task_label}] All revision models failed.")
+
+
+def generate_flashcards_from_note(note_title: str, note_html: str, count: int = 12) -> dict:
+    """Generate grounded flashcards strictly from saved note content."""
+    try:
+        safe_count = max(5, min(int(count or 12), 30))
+        plain_text, truncated = _extract_clean_note_text(note_html, max_chars=45000)
+        if not plain_text:
+            raise ValueError("This note has no text content to generate flashcards from.")
+
+        prompt = (
+            f"Note Title: {note_title or 'Study Note'}\n"
+            f"Create exactly {safe_count} ATOMIC RAPID-RECALL FLASHCARDS STRICTLY from the provided note content below.\n"
+            "STRICT GROUNDING RULE: Do NOT invent facts, formulas, or definitions outside the provided note.\n"
+            "FLASHCARD FORMAT RULES:\n"
+            "- Front: Short rapid-recall cue (a single term, acronym, formula name, date, symbol, or 3–8 word prompt).\n"
+            "- Back: Crisp, punchy answer (1–2 concise lines max — exact definition, formula, or value).\n"
+            "- AVOID long essay-style 'Explain how...' or multi-part 'Compare...' questions (those belong in Recall Q&A, NOT flashcards).\n"
+            "Return STRICTLY valid JSON as a JSON array matching this schema (no markdown code fences):\n"
+            "[\n"
+            "  {\n"
+            '    "front": "Short term, symbol, or 3-8 word cue",\n'
+            '    "back": "1-2 line exact definition, formula, or value",\n'
+            '    "hint": "Optional 2-5 word memory clue (empty string if none)",\n'
+            '    "difficulty": "easy | medium | hard"\n'
+            "  }\n"
+            "]\n\n"
+            f"NOTE CONTENT:\n{plain_text}"
+        )
+
+        raw_text = _call_revision_gemini(
+            prompt=prompt,
+            task_label="PHASE6_FLASHCARDS",
+            max_output_tokens=3600,
+            expect_json=True,
+        )
+        cleaned = _strip_code_fences(raw_text)
+        try:
+            parsed = json.loads(cleaned, strict=False)
+        except json.JSONDecodeError:
+            match = re.search(r"\[[\s\S]*\]", cleaned)
+            if not match:
+                raise ValueError("AI did not return valid Flashcards JSON. Please try again.")
+            parsed = json.loads(match.group(0), strict=False)
+
+        if isinstance(parsed, dict) and isinstance(parsed.get("cards"), list):
+            parsed = parsed["cards"]
+        if not isinstance(parsed, list) or not parsed:
+            raise ValueError("Generated flashcards list was empty.")
+
+        cards = []
+        for item in parsed[:safe_count]:
+            if not isinstance(item, dict):
+                continue
+            front = str(item.get("front") or "").strip()
+            back = str(item.get("back") or "").strip()
+            if not front or not back:
+                continue
+            hint = str(item.get("hint") or "").strip()
+            diff = str(item.get("difficulty") or "medium").strip().lower()
+            if diff not in {"easy", "medium", "hard"}:
+                diff = "medium"
+            cards.append({"front": front, "back": back, "hint": hint, "difficulty": diff})
+
+        if not cards:
+            raise ValueError("Could not parse any valid flashcards.")
+
+        return {"cards": cards, "truncated_input": truncated}
+    except Exception as e:
+        traceback.print_exc()
+        raise e
+
+
+def generate_cheatsheet_from_note(note_title: str, note_html: str) -> dict:
+    """Generate a crisp semantic-HTML Quick Revision Cheat Sheet strictly from saved note content."""
+    try:
+        plain_text, truncated = _extract_clean_note_text(note_html, max_chars=45000)
+        if not plain_text:
+            raise ValueError("This note has no text content to generate a Cheat Sheet from.")
+
+        prompt = (
+            f"Note Title: {note_title or 'Study Note'}\n"
+            "Create a crisp, scannable Quick Revision Cheat Sheet STRICTLY from the provided note content below.\n"
+            "STRICT GROUNDING RULE: Do NOT invent facts, formulas, or examples outside the provided note.\n"
+            "Structure into clean semantic HTML (NO <html>, <body>, <script>, or <style> tags; NO markdown code fences):\n"
+            "- <h2>Key Definitions</h2> (concise bullet list with <strong>term</strong>: definition)\n"
+            "- <h2>Formulas, Numbers & Rules</h2> (include ONLY if formulas/numbers/rules exist in the note)\n"
+            "- <h2>Core Concepts & Mechanisms</h2> (crisp structured bullets)\n"
+            "- <h2>Key Comparisons</h2> (use <table class=\"extracted-table\"> ONLY if comparisons exist in the note)\n"
+            "- <h2>Quick Exam Takeaways</h2> (3 to 6 high-yield bullets from the note)\n\n"
+            f"NOTE CONTENT:\n{plain_text}"
+        )
+
+        raw_html = _call_revision_gemini(
+            prompt=prompt,
+            task_label="PHASE6_CHEATSHEET",
+            max_output_tokens=3600,
+            expect_json=False,
+        )
+        sanitized = _sanitize_cheatsheet_html(raw_html)
+        if not sanitized:
+            raise ValueError("Could not generate Cheat Sheet.")
+
+        return {"html_content": sanitized, "truncated_input": truncated}
+    except Exception as e:
+        traceback.print_exc()
+        raise e
+
+
+def generate_recall_qa_from_note(note_title: str, note_html: str, count: int = 10) -> dict:
+    """Generate viva / short-answer active recall questions strictly from saved note content."""
+    try:
+        safe_count = max(5, min(int(count or 10), 20))
+        plain_text, truncated = _extract_clean_note_text(note_html, max_chars=45000)
+        if not plain_text:
+            raise ValueError("This note has no text content to generate Recall Q&A from.")
+
+        prompt = (
+            f"Note Title: {note_title or 'Study Note'}\n"
+            f"Create {safe_count} CONCEPTUAL, VIVA, AND SHORT-ANSWER EXAM QUESTIONS STRICTLY from the provided note content below.\n"
+            "STRICT GROUNDING RULE: Do NOT invent facts outside the provided note.\n"
+            "RECALL Q&A FORMAT RULES:\n"
+            "- Focus on WHY, HOW, cause-and-effect, trade-offs, comparisons, failure cases, and step-by-step mechanisms.\n"
+            "- Provide structured 3–5 line or concise bulleted exam-ready answers.\n"
+            "- EXPLICITLY AVOID trivial single-word definition prompts ('What is X? -> X is...').\n"
+            "Return STRICTLY valid JSON as a JSON array matching this schema (no markdown code fences):\n"
+            "[\n"
+            "  {\n"
+            '    "question": "Conceptual viva/short-answer question (Why / How / Compare / Trade-off)",\n'
+            '    "answer": "Structured 3-5 line or concise bulleted answer from the note",\n'
+            '    "topic_tag": "Short 1-3 word topic label",\n'
+            '    "difficulty": "easy | medium | hard"\n'
+            "  }\n"
+            "]\n\n"
+            f"NOTE CONTENT:\n{plain_text}"
+        )
+
+        raw_text = _call_revision_gemini(
+            prompt=prompt,
+            task_label="PHASE6_RECALL_QA",
+            max_output_tokens=3600,
+            expect_json=True,
+        )
+        cleaned = _strip_code_fences(raw_text)
+        try:
+            parsed = json.loads(cleaned, strict=False)
+        except json.JSONDecodeError:
+            match = re.search(r"\[[\s\S]*\]", cleaned)
+            if not match:
+                raise ValueError("AI did not return valid Recall Q&A JSON. Please try again.")
+            parsed = json.loads(match.group(0), strict=False)
+
+        if isinstance(parsed, dict) and isinstance(parsed.get("questions"), list):
+            parsed = parsed["questions"]
+        if not isinstance(parsed, list) or not parsed:
+            raise ValueError("Generated Recall Q&A list was empty.")
+
+        questions = []
+        for item in parsed[:safe_count]:
+            if not isinstance(item, dict):
+                continue
+            q_text = str(item.get("question") or "").strip()
+            a_text = str(item.get("answer") or "").strip()
+            if not q_text or not a_text:
+                continue
+            topic = str(item.get("topic_tag") or "").strip()
+            diff = str(item.get("difficulty") or "medium").strip().lower()
+            if diff not in {"easy", "medium", "hard"}:
+                diff = "medium"
+            questions.append({"question": q_text, "answer": a_text, "topic_tag": topic, "difficulty": diff})
+
+        if not questions:
+            raise ValueError("Could not parse any valid Recall Q&A items.")
+
+        return {"questions": questions, "truncated_input": truncated}
+    except Exception as e:
+        traceback.print_exc()
+        raise e
+
+
+
+def _normalize_mindmap_tree(raw_node, fallback_title: str = "Main Topic", depth: int = 0) -> dict:
+    """Recursively normalize hierarchical mindmap nodes to {title, children} (max depth 3)."""
+    try:
+        if isinstance(raw_node, str):
+            return {"title": raw_node.strip() or fallback_title, "children": []}
+        if not isinstance(raw_node, dict):
+            return {"title": fallback_title, "children": []}
+
+        title = str(raw_node.get("title") or raw_node.get("center") or fallback_title).strip() or fallback_title
+        if depth >= 3:
+            return {"title": title, "children": []}
+
+        raw_children = raw_node.get("children")
+        if not isinstance(raw_children, list):
+            raw_children = raw_node.get("branches") if isinstance(raw_node.get("branches"), list) else []
+
+        children = []
+        limit = 7 if depth == 0 else 5
+        for child in raw_children[:limit]:
+            norm = _normalize_mindmap_tree(child, fallback_title="Detail", depth=depth + 1)
+            if norm.get("title"):
+                children.append(norm)
+
+        return {"title": title, "children": children}
+    except Exception:
+        return {"title": fallback_title, "children": []}
+
+
+def generate_summary_mindmap_from_note(note_title: str, note_html: str) -> dict:
+    """Generate structured Summary HTML and hierarchical Mindmap JSON strictly from saved note content."""
+    try:
+        plain_text, truncated = _extract_clean_note_text(note_html, max_chars=45000)
+        if not plain_text:
+            raise ValueError("This note has no text content to generate a summary and mindmap from.")
+
+        prompt = (
+            f"Note Title: {note_title or 'Study Note'}\n"
+            "Create a concise Summary and a hierarchical Mindmap STRICTLY from the provided note content below.\n"
+            "STRICT GROUNDING RULE: Do NOT invent facts, formulas, or examples outside the provided note.\n"
+            "Return STRICTLY valid JSON (no markdown code fences) matching this exact schema:\n"
+            "{\n"
+            '  "summary_html": "<h3>Overview</h3><p>2-3 sentences.</p><h3>Key Points</h3><ul><li>...</li></ul><h3>Section Highlights</h3><ul><li>...</li></ul><h3>Main Takeaways</h3><ul><li>...</li></ul>",\n'
+            '  "mindmap": {\n'
+            '    "title": "Root Topic (2-5 words)",\n'
+            '    "children": [\n'
+            '      {\n'
+            '        "title": "Main Branch (2-4 words)",\n'
+            '        "children": [\n'
+            '          { "title": "Detail (2-6 words)" }\n'
+            "        ]\n"
+            "      }\n"
+            "    ]\n"
+            "  }\n"
+            "}\n"
+            "RULES:\n"
+            "- summary_html must be clean semantic HTML only (no <html>, <body>, <script>, or <style> tags) with Overview, Key Points, Section Highlights (only for sections present in the note), and Main Takeaways.\n"
+            "- mindmap must be 2 to 3 levels deep with concise scannable node labels (5 to 7 main branches max, 2 to 5 child nodes per branch).\n\n"
+            f"NOTE CONTENT:\n{plain_text}"
+        )
+
+        raw_text = _call_revision_gemini(
+            prompt=prompt,
+            task_label="PHASE6_SUMMARY_MINDMAP",
+            max_output_tokens=4096,
+            expect_json=True,
+        )
+        cleaned = _strip_code_fences(raw_text)
+        try:
+            parsed = json.loads(cleaned, strict=False)
+        except json.JSONDecodeError:
+            match = re.search(r"\{[\s\S]*\}", cleaned)
+            if not match:
+                raise ValueError("AI did not return valid Summary & Mindmap JSON. Please try again.")
+            parsed = json.loads(match.group(0), strict=False)
+
+        if not isinstance(parsed, dict):
+            raise ValueError("Invalid Summary & Mindmap JSON structure.")
+
+        summary_html = _sanitize_cheatsheet_html(str(parsed.get("summary_html") or ""))
+        if not summary_html:
+            raise ValueError("Generated summary was empty. Please try again.")
+
+        mindmap = _normalize_mindmap_tree(
+            parsed.get("mindmap"),
+            fallback_title=note_title or "Study Note",
+            depth=0,
+        )
+        if not mindmap.get("children"):
+            raise ValueError("Generated mindmap had no branches. Please try again.")
+
+        return {
+            "summary_html": summary_html,
+            "mindmap": mindmap,
+            "truncated_input": truncated,
+        }
     except Exception as e:
         traceback.print_exc()
         raise e
