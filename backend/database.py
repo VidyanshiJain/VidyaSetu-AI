@@ -1663,3 +1663,390 @@ def update_sample_paper_answer_key(paper_id: int, answer_key: list[dict]):
     except Exception as e:
         traceback.print_exc()
         raise e
+
+
+# =========================================================================
+# PHASE 8A: GLOBAL SEARCH & WEAK TOPICS ANALYTICS
+# =========================================================================
+
+
+def _escape_like(val: str) -> str:
+    """Escape SQLite LIKE wildcards (\\, %, _) for safe ESCAPE '\\' queries."""
+    return (
+        str(val or "")
+        .replace("\\", "\\\\")
+        .replace("%", "\\%")
+        .replace("_", "\\_")
+    )
+
+
+def _strip_html_plain(raw_html: str) -> str:
+    """Strip HTML tags and collapse whitespace to plain text for search snippets."""
+    import html as _html
+    import re as _re
+
+    text = _re.sub(r"<(script|style)[^>]*>[\s\S]*?</\1>", " ", str(raw_html or ""), flags=_re.IGNORECASE)
+    text = _re.sub(r"<[^>]+>", " ", text)
+    text = _html.unescape(text)
+    text = _re.sub(r"\s+", " ", text).strip()
+    return text
+
+
+def _build_snippet(plain_text: str, query: str, radius: int = 58) -> str:
+    """Build a ~120-char plain-text snippet centered around the first case-insensitive match."""
+    if not plain_text:
+        return ""
+    idx = plain_text.lower().find(query.lower())
+    if idx == -1:
+        return plain_text[:130] + ("..." if len(plain_text) > 130 else "")
+    start = max(0, idx - radius)
+    end = min(len(plain_text), idx + len(query) + radius)
+    prefix = "..." if start > 0 else ""
+    suffix = "..." if end < len(plain_text) else ""
+    return f"{prefix}{plain_text[start:end].strip()}{suffix}"
+
+
+def global_search_db(q: str, search_type: str = "all", limit: int = 8) -> dict:
+    """Search across notes, folders, quizzes, and sample_papers with parameterized LIKE queries."""
+    try:
+        clean_q = (q or "").strip()
+        if not clean_q:
+            return {
+                "query": "",
+                "total_hits": 0,
+                "notes": [],
+                "folders": [],
+                "quizzes": [],
+                "sample_papers": [],
+            }
+
+        clean_type = (search_type or "all").strip().lower()
+        if clean_type not in {"all", "notes", "quizzes", "papers"}:
+            clean_type = "all"
+        safe_limit = max(1, min(int(limit or 8), 25))
+        like_pat = f"%{_escape_like(clean_q.lower())}%"
+
+        notes_out = []
+        folders_out = []
+        quizzes_out = []
+        papers_out = []
+
+        with _get_connection() as conn:
+            if clean_type in {"all", "notes"}:
+                note_rows = conn.execute(
+                    """
+                    SELECT id, title, subject, unit, source_type, exact_html, updated_at
+                    FROM notes
+                    WHERE LOWER(title) LIKE ? ESCAPE '\\'
+                       OR LOWER(subject) LIKE ? ESCAPE '\\'
+                       OR LOWER(unit) LIKE ? ESCAPE '\\'
+                       OR LOWER(exact_html) LIKE ? ESCAPE '\\'
+                    ORDER BY updated_at DESC, id DESC
+                    LIMIT ?
+                    """,
+                    (like_pat, like_pat, like_pat, like_pat, safe_limit),
+                ).fetchall()
+
+                q_lower = clean_q.lower()
+                for r in note_rows:
+                    d = dict(r)
+                    title_str = str(d.get("title") or "Untitled Note")
+                    subj_str = str(d.get("subject") or "General")
+                    unit_str = str(d.get("unit") or "Unit 1")
+                    plain = _strip_html_plain(d.get("exact_html") or "")
+                    if q_lower in title_str.lower():
+                        match_field = "title"
+                    elif q_lower in subj_str.lower() or q_lower in unit_str.lower():
+                        match_field = "folder"
+                    else:
+                        match_field = "content"
+                    notes_out.append({
+                        "id": int(d["id"]),
+                        "title": title_str,
+                        "subject": subj_str,
+                        "unit": unit_str,
+                        "source_type": str(d.get("source_type") or "image"),
+                        "match_field": match_field,
+                        "snippet": _build_snippet(plain, clean_q) if match_field == "content" else "",
+                        "updated_at": str(d.get("updated_at") or ""),
+                    })
+
+                folder_rows = conn.execute(
+                    """
+                    SELECT f.id, f.subject, f.unit, f.parent_id,
+                           (SELECT COUNT(*) FROM notes n WHERE LOWER(TRIM(n.subject)) = LOWER(TRIM(f.subject)) AND LOWER(TRIM(n.unit)) = LOWER(TRIM(f.unit))) AS note_count
+                    FROM folders f
+                    WHERE LOWER(f.subject) LIKE ? ESCAPE '\\'
+                       OR LOWER(f.unit) LIKE ? ESCAPE '\\'
+                    ORDER BY f.subject ASC, f.unit ASC
+                    LIMIT ?
+                    """,
+                    (like_pat, like_pat, safe_limit),
+                ).fetchall()
+                for fr in folder_rows:
+                    fd = dict(fr)
+                    folders_out.append({
+                        "id": int(fd["id"]),
+                        "subject": str(fd.get("subject") or "General"),
+                        "unit": str(fd.get("unit") or "Unit 1"),
+                        "parent_id": fd.get("parent_id"),
+                        "note_count": int(fd.get("note_count") or 0),
+                    })
+
+            if clean_type in {"all", "quizzes"}:
+                quiz_rows = conn.execute(
+                    """
+                    SELECT id, title, scope_type, subject, difficulty, num_questions, time_limit_seconds, created_at
+                    FROM quizzes
+                    WHERE LOWER(title) LIKE ? ESCAPE '\\'
+                       OR LOWER(COALESCE(subject, '')) LIKE ? ESCAPE '\\'
+                       OR LOWER(difficulty) LIKE ? ESCAPE '\\'
+                       OR LOWER(questions_json) LIKE ? ESCAPE '\\'
+                    ORDER BY created_at DESC, id DESC
+                    LIMIT ?
+                    """,
+                    (like_pat, like_pat, like_pat, like_pat, safe_limit),
+                ).fetchall()
+                for qr in quiz_rows:
+                    qd = dict(qr)
+                    quizzes_out.append({
+                        "id": int(qd["id"]),
+                        "title": str(qd.get("title") or "Quiz"),
+                        "subject": str(qd.get("subject") or ""),
+                        "difficulty": str(qd.get("difficulty") or "mixed"),
+                        "num_questions": int(qd.get("num_questions") or 0),
+                        "time_limit_seconds": int(qd.get("time_limit_seconds") or 0),
+                    })
+
+            if clean_type in {"all", "papers"}:
+                paper_rows = conn.execute(
+                    """
+                    SELECT id, title, subject, source_mode, pattern_summary, total_marks, duration_minutes, created_at
+                    FROM sample_papers
+                    WHERE LOWER(title) LIKE ? ESCAPE '\\'
+                       OR LOWER(COALESCE(subject, '')) LIKE ? ESCAPE '\\'
+                       OR LOWER(source_mode) LIKE ? ESCAPE '\\'
+                       OR LOWER(COALESCE(pattern_summary, '')) LIKE ? ESCAPE '\\'
+                    ORDER BY created_at DESC, id DESC
+                    LIMIT ?
+                    """,
+                    (like_pat, like_pat, like_pat, like_pat, safe_limit),
+                ).fetchall()
+                for pr in paper_rows:
+                    pd = dict(pr)
+                    papers_out.append({
+                        "id": int(pd["id"]),
+                        "title": str(pd.get("title") or "Sample Paper"),
+                        "subject": str(pd.get("subject") or ""),
+                        "source_mode": str(pd.get("source_mode") or "saved_notes"),
+                        "total_marks": int(pd.get("total_marks") or 50),
+                        "duration_minutes": int(pd.get("duration_minutes") or 90),
+                    })
+
+        total_hits = len(notes_out) + len(folders_out) + len(quizzes_out) + len(papers_out)
+        return {
+            "query": clean_q,
+            "total_hits": total_hits,
+            "notes": notes_out,
+            "folders": folders_out,
+            "quizzes": quizzes_out,
+            "sample_papers": papers_out,
+        }
+    except Exception as e:
+        traceback.print_exc()
+        raise e
+
+
+def _normalize_question_key(text: str) -> str:
+    """Normalize question text across quizzes & retry quizzes: lowercase, trim, collapse spaces, strip trailing punctuation."""
+    import re as _re
+
+    cleaned = _re.sub(r"\s+", " ", str(text or "").strip().lower())
+    cleaned = _re.sub(r"[?.!,;:]+$", "", cleaned).strip()
+    return cleaned
+
+
+def get_weak_topics_analytics(limit: int = 30) -> dict:
+    """Compute per-topic accuracy and active missed questions from the latest outcome per unique question."""
+    try:
+        safe_limit = max(1, min(int(limit or 30), 100))
+        with _get_connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    a.id AS attempt_id,
+                    a.quiz_id,
+                    a.answers_json,
+                    a.submitted_at,
+                    q.title AS quiz_title,
+                    q.subject AS quiz_subject,
+                    q.note_id,
+                    q.note_ids_json,
+                    q.questions_json
+                FROM quiz_attempts a
+                JOIN quizzes q ON q.id = a.quiz_id
+                WHERE LOWER(TRIM(q.title)) NOT LIKE 'weak topics review:%'
+                  AND LOWER(TRIM(q.title)) NOT LIKE 'missed questions retry%'
+                ORDER BY a.submitted_at ASC, a.id ASC
+                """
+            ).fetchall()
+
+        if not rows:
+            return {
+                "total_attempts": 0,
+                "total_answered": 0,
+                "overall_accuracy_pct": 0.0,
+                "weak_topics": [],
+                "missed_questions": [],
+            }
+
+        latest_by_q = {}
+
+        for r in rows:
+            d = dict(r)
+            try:
+                questions = json.loads(d.get("questions_json") or "[]")
+                answers = json.loads(d.get("answers_json") or "{}")
+            except Exception:
+                continue
+            if not isinstance(questions, list):
+                continue
+            if not isinstance(answers, dict):
+                answers = {}
+
+            quiz_id = int(d["quiz_id"])
+            quiz_title = str(d.get("quiz_title") or "Quiz")
+            fallback_topic = str(d.get("quiz_subject") or quiz_title or "General").strip()
+            try:
+                note_ids = json.loads(d.get("note_ids_json") or "[]") if d.get("note_ids_json") else ([] if d.get("note_id") is None else [int(d["note_id"])])
+            except Exception:
+                note_ids = []
+
+            for idx, q in enumerate(questions):
+                if not isinstance(q, dict):
+                    continue
+                qid = int(q.get("id", idx + 1))
+                q_text = str(q.get("question") or "").strip()
+                q_key = _normalize_question_key(q_text) or f"quiz:{quiz_id}:q:{qid}"
+                topic_label = str(q.get("topic") or "").strip() or fallback_topic
+
+                raw_sel = answers.get(str(qid), answers.get(qid, None))
+                sel_idx = None
+                if isinstance(raw_sel, (int, float)) and not isinstance(raw_sel, bool) and 0 <= int(raw_sel) <= 3:
+                    sel_idx = int(raw_sel)
+                elif isinstance(raw_sel, str) and raw_sel.strip().isdigit():
+                    val = int(raw_sel.strip())
+                    if 0 <= val <= 3:
+                        sel_idx = val
+
+                correct_idx = int(q.get("correct_index", 0))
+                is_unanswered = sel_idx is None
+                is_correct = (not is_unanswered) and (sel_idx == correct_idx)
+
+                prev = latest_by_q.get(q_key)
+                times_attempted = (prev["times_attempted"] if prev else 0) + 1
+                times_missed = (prev["times_missed"] if prev else 0) + (0 if is_correct else 1)
+                merged_note_ids = set(prev["note_ids"] if prev else [])
+                for nid in note_ids:
+                    merged_note_ids.add(int(nid))
+                merged_titles = set(prev["quiz_titles"] if prev else [])
+                merged_titles.add(quiz_title)
+
+                # Chronological overwrite: latest outcome per unique normalized question
+                latest_by_q[q_key] = {
+                    "quiz_id": quiz_id,
+                    "quiz_title": quiz_title,
+                    "question_id": qid,
+                    "question": q_text,
+                    "options": list(q.get("options") or []),
+                    "correct_index": correct_idx,
+                    "last_selected_index": sel_idx,
+                    "is_unanswered": is_unanswered,
+                    "was_unanswered": is_unanswered,
+                    "is_correct": is_correct,
+                    "explanation": str(q.get("explanation") or ""),
+                    "source_excerpt": str(q.get("source_excerpt") or ""),
+                    "topic": topic_label,
+                    "last_attempted_at": str(d.get("submitted_at") or ""),
+                    "note_ids": sorted(merged_note_ids),
+                    "quiz_titles": sorted(merged_titles),
+                    "times_attempted": times_attempted,
+                    "times_missed": times_missed,
+                }
+
+        topic_stats = {}
+        total_unique = len(latest_by_q)
+        total_correct = 0
+
+        for item in latest_by_q.values():
+            if item["is_correct"]:
+                total_correct += 1
+            t_label = item["topic"]
+            t_key = t_label.lower()
+            if t_key not in topic_stats:
+                topic_stats[t_key] = {
+                    "topic": t_label,
+                    "attempts_seen": 0,
+                    "correct_count": 0,
+                    "wrong_count": 0,
+                    "unanswered_count": 0,
+                    "missed_count": 0,
+                    "total_count": 0,
+                    "related_note_ids": set(),
+                    "quiz_titles": set(),
+                }
+            ts = topic_stats[t_key]
+            ts["total_count"] += 1
+            ts["attempts_seen"] += item["times_attempted"]
+            if item["is_correct"]:
+                ts["correct_count"] += 1
+            elif item["is_unanswered"]:
+                ts["unanswered_count"] += 1
+                ts["missed_count"] += 1
+            else:
+                ts["wrong_count"] += 1
+                ts["missed_count"] += 1
+            for nid in item["note_ids"]:
+                ts["related_note_ids"].add(nid)
+            for qt in item["quiz_titles"]:
+                ts["quiz_titles"].add(qt)
+
+        weak_topics = []
+        for ts in topic_stats.values():
+            tot = ts["total_count"]
+            acc = round((ts["correct_count"] / tot) * 100.0, 1) if tot > 0 else 0.0
+            weak_topics.append({
+                "topic": ts["topic"],
+                "attempts_seen": ts["attempts_seen"],
+                "correct_count": ts["correct_count"],
+                "wrong_count": ts["wrong_count"],
+                "unanswered_count": ts["unanswered_count"],
+                "missed_count": ts["missed_count"],
+                "total_count": tot,
+                "accuracy_pct": acc,
+                "related_note_ids": sorted(ts["related_note_ids"]),
+                "quiz_titles": sorted(ts["quiz_titles"]),
+            })
+
+        weak_topics.sort(
+            key=lambda x: (x["accuracy_pct"], -x["missed_count"])
+        )
+
+        missed_questions = [
+            {k: v for k, v in item.items() if k not in {"is_correct", "quiz_titles"}}
+            for item in latest_by_q.values()
+            if not item.get("is_correct")
+        ]
+        missed_questions.sort(key=lambda x: str(x.get("last_attempted_at") or ""), reverse=True)
+
+        overall_acc = round((total_correct / total_unique) * 100.0, 1) if total_unique > 0 else 0.0
+        return {
+            "total_attempts": len(rows),
+            "total_answered": total_unique,
+            "overall_accuracy_pct": overall_acc,
+            "weak_topics": weak_topics[:safe_limit],
+            "missed_questions": missed_questions,
+        }
+    except Exception as e:
+        traceback.print_exc()
+        raise e

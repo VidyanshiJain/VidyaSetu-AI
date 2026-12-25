@@ -62,6 +62,8 @@ from backend.database import (
     get_sample_paper_by_id,
     delete_sample_paper,
     update_sample_paper_answer_key,
+    global_search_db,
+    get_weak_topics_analytics,
 )
 from backend.youtube_service import (
     extract_video_id,
@@ -2954,6 +2956,33 @@ def delete_sample_paper_endpoint(paper_id: int):
         if not deleted:
             return JSONResponse(status_code=404, content={"status": "error", "message": f"Sample paper {paper_id} not found."})
         return {"status": "success", "deleted_id": paper_id}
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+
+
+# ================= PHASE 8A: GLOBAL SEARCH & WEAK TOPICS ANALYTICS =================
+@app.get("/search")
+def global_search_endpoint(
+    q: str = "",
+    type: str = "all",
+    limit: int = 8,
+):
+    """Global search across notes, folders, quizzes, and sample papers."""
+    try:
+        result = global_search_db(q=q, search_type=type, limit=limit)
+        return {"status": "success", **result}
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+
+
+@app.get("/analytics/weak-topics")
+def weak_topics_analytics_endpoint(limit: int = 30):
+    """Compute weak topics accuracy and active missed questions across regular quiz attempts."""
+    try:
+        result = get_weak_topics_analytics(limit=limit)
+        return {"status": "success", **result}
     except Exception as e:
         traceback.print_exc()
         return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})

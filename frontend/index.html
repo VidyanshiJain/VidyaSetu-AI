@@ -15,6 +15,17 @@
         <button type="button" id="newNoteBtn" class="btn-new-note">+ New Note</button>
       </div>
 
+      <button type="button" id="globalSearchTriggerBtn" class="global-search-trigger" title="Global Search (Ctrl+K)">
+        <span class="global-search-trigger-left">
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="7" cy="7" r="4.5"></circle>
+            <path d="M10.5 10.5L14 14"></path>
+          </svg>
+          <span>Search...</span>
+        </span>
+        <kbd class="global-search-kbd">Ctrl K</kbd>
+      </button>
+
       <div class="sidebar-search">
         <input
           type="text"
@@ -450,6 +461,35 @@
       <div class="vs-modal-actions">
         <button type="button" id="keepSingleEmptyFolderBtn" class="btn-rev-secondary">Keep Folder</button>
         <button type="button" id="deleteSingleEmptyFolderBtn" class="btn-rev-primary">Delete Folder</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: GLOBAL SEARCH COMMAND PALETTE (Ctrl+K) -->
+  <div id="globalSearchModal" class="vs-modal-backdrop cmd-palette-backdrop hidden" role="dialog" aria-modal="true" aria-label="Global Search">
+    <div class="cmd-palette-card">
+      <div class="cmd-palette-input-row">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="7" cy="7" r="4.5"></circle>
+          <path d="M10.5 10.5L14 14"></path>
+        </svg>
+        <input
+          type="text"
+          id="globalSearchInput"
+          class="cmd-palette-input"
+          placeholder="Search notes, folders, quizzes, and sample papers..."
+          autocomplete="off"
+        />
+        <kbd class="global-search-kbd">Esc</kbd>
+      </div>
+      <div id="globalSearchFilters" class="cmd-palette-filters" role="tablist" aria-label="Search type filter">
+        <button type="button" class="cmd-filter-pill active" data-gs-type="all">All</button>
+        <button type="button" class="cmd-filter-pill" data-gs-type="notes">Notes</button>
+        <button type="button" class="cmd-filter-pill" data-gs-type="quizzes">Quizzes</button>
+        <button type="button" class="cmd-filter-pill" data-gs-type="papers">Papers</button>
+      </div>
+      <div id="globalSearchResults" class="cmd-palette-results">
+        <div class="cmd-palette-empty">Search notes, folders, quizzes, and sample papers...</div>
       </div>
     </div>
   </div>

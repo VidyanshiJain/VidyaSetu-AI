@@ -2016,25 +2016,32 @@ if (typeof refreshPracticeCounts === "function") refreshPracticeCounts();
   }
 }
 
+let _inFlightEmptyFolders = null;
 async function checkEmptyFoldersBanner() {
-  try {
-    if (!emptyFoldersBanner || explorerState.emptyBannerDismissed) return;
-    const res = await fetch(`${API_BASE}/folders/empty`);
-    if (!res.ok) return;
-    const data = await res.json();
-    const folders = Array.isArray(data.folders) ? data.folders : [];
-    explorerState.emptyFolders = folders;
-    if (folders.length > 0) {
-      if (emptyFoldersCountText) {
-        emptyFoldersCountText.textContent = `${folders.length} empty ${folders.length === 1 ? "folder" : "folders"}`;
+  if (_inFlightEmptyFolders) return _inFlightEmptyFolders;
+  _inFlightEmptyFolders = (async () => {
+    try {
+      if (!emptyFoldersBanner || explorerState.emptyBannerDismissed) return;
+      const res = await fetch(`${API_BASE}/folders/empty`);
+      if (!res.ok) return;
+      const data = await res.json();
+      const folders = Array.isArray(data.folders) ? data.folders : [];
+      explorerState.emptyFolders = folders;
+      if (folders.length > 0) {
+        if (emptyFoldersCountText) {
+          emptyFoldersCountText.textContent = `${folders.length} empty ${folders.length === 1 ? "folder" : "folders"}`;
+        }
+        emptyFoldersBanner.classList.remove("hidden");
+      } else {
+        emptyFoldersBanner.classList.add("hidden");
       }
-      emptyFoldersBanner.classList.remove("hidden");
-    } else {
-      emptyFoldersBanner.classList.add("hidden");
+    } catch (err) {
+      console.error("checkEmptyFoldersBanner error:", err);
+    } finally {
+      _inFlightEmptyFolders = null;
     }
-  } catch (err) {
-    console.error("checkEmptyFoldersBanner error:", err);
-  }
+  })();
+  return _inFlightEmptyFolders;
 }
 
 function promptSingleEmptyFolder(folderObj) {
@@ -2156,17 +2163,24 @@ if (deleteSingleEmptyFolderBtn && singleEmptyFolderModal) {
   });
 }
 
+let _inFlightLoadFolders = null;
 async function loadFolders() {
-  try {
-    const res = await fetch(`${API_BASE}/folders`);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    const folders = Array.isArray(data.folders) ? data.folders : [];
-    populateFolderDatalists(folders);
-    renderFoldersList(folders);
-  } catch (err) {
-    console.error("loadFolders error:", err);
-  }
+  if (_inFlightLoadFolders) return _inFlightLoadFolders;
+  _inFlightLoadFolders = (async () => {
+    try {
+      const res = await fetch(`${API_BASE}/folders`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      const folders = Array.isArray(data.folders) ? data.folders : [];
+      populateFolderDatalists(folders);
+      renderFoldersList(folders);
+    } catch (err) {
+      console.error("loadFolders error:", err);
+    } finally {
+      _inFlightLoadFolders = null;
+    }
+  })();
+  return _inFlightLoadFolders;
 }
 
 addFolderBtn.addEventListener("click", async () => {
@@ -2199,25 +2213,32 @@ addFolderBtn.addEventListener("click", async () => {
   }
 });
 
+let _inFlightLoadSavedNotes = null;
 async function loadSavedNotes() {
-  try {
-    const params = new URLSearchParams();
-    if (activeFolderFilter.subject) params.set("subject", activeFolderFilter.subject);
-    if (activeFolderFilter.unit) params.set("unit", activeFolderFilter.unit);
-    const q = searchNotesInput.value.trim();
-    if (q) params.set("q", q);
+  if (_inFlightLoadSavedNotes) return _inFlightLoadSavedNotes;
+  _inFlightLoadSavedNotes = (async () => {
+    try {
+      const params = new URLSearchParams();
+      if (activeFolderFilter.subject) params.set("subject", activeFolderFilter.subject);
+      if (activeFolderFilter.unit) params.set("unit", activeFolderFilter.unit);
+      const q = searchNotesInput.value.trim();
+      if (q) params.set("q", q);
 
-    const qs = params.toString();
-    const url = qs ? `${API_BASE}/notes?${qs}` : `${API_BASE}/notes`;
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const qs = params.toString();
+      const url = qs ? `${API_BASE}/notes?${qs}` : `${API_BASE}/notes`;
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
-    const data = await res.json();
-    const notes = Array.isArray(data.notes) ? data.notes : [];
-    renderSavedNotesList(notes);
-  } catch (err) {
-    console.error("loadSavedNotes error:", err);
-  }
+      const data = await res.json();
+      const notes = Array.isArray(data.notes) ? data.notes : [];
+      renderSavedNotesList(notes);
+    } catch (err) {
+      console.error("loadSavedNotes error:", err);
+    } finally {
+      _inFlightLoadSavedNotes = null;
+    }
+  })();
+  return _inFlightLoadSavedNotes;
 }
 
 async function openSavedNote(noteId) {
@@ -4300,13 +4321,16 @@ extractBtn.addEventListener("click", async () => {
   }
 });
 
-// Load folders and saved notes automatically on page open
+// Load folders and saved notes automatically on page open (deduplicated)
+let _appInitialized = false;
 function initApp() {
   try {
+    if (_appInitialized) return;
+    _appInitialized = true;
     setMediaCategory("all");
     loadFolders();
     loadSavedNotes();
-if (typeof refreshPracticeCounts === "function") refreshPracticeCounts();
+    if (typeof refreshPracticeCounts === "function") refreshPracticeCounts();
     checkEmptyFoldersBanner();
   } catch (err) {
     console.error("initApp error:", err);
@@ -5719,7 +5743,10 @@ async function openQuizzesWorkspace(opts = {}) {
 
     window.scrollTo({ top: 0, behavior: "smooth" });
     renderQuizzesWorkspace();
-    await fetchAllQuizzes();
+    await Promise.all([
+      fetchAllQuizzes(),
+      typeof fetchWeakTopicsAnalytics === "function" ? fetchWeakTopicsAnalytics() : Promise.resolve(),
+    ]);
     renderQuizzesWorkspace();
   } catch (err) {
     console.error("openQuizzesWorkspace error:", err);
@@ -5794,12 +5821,18 @@ function renderQuizzesWorkspace() {
     }
 
     const totalSaved = quizState.savedQuizzes.length;
+    const missedCount =
+      quizState.weakAnalytics && Array.isArray(quizState.weakAnalytics.missed_questions)
+        ? quizState.weakAnalytics.missed_questions.length
+        : 0;
     const errHtml = quizState.errorMsg
       ? `<div class="rev-notice-banner" style="background:#fef2f2;border-color:#fecaca;color:#b91c1c;">⚠️ ${escapeHtml(quizState.errorMsg)}</div>`
       : "";
 
     let bodyHtml = "";
-    if (quizState.subTab === "create") {
+    if (quizState.subTab === "weak" && typeof renderWeakTopicsBodyHtml === "function") {
+      bodyHtml = renderWeakTopicsBodyHtml();
+    } else if (quizState.subTab === "create") {
       const cfg = quizState.setupConfig;
       const pickerHtml = renderGroupedNotePickerHtml("quizNotePicker", quizState.selectedNoteIds, quizState.noteSearch);
       bodyHtml = `
@@ -5911,6 +5944,9 @@ function renderQuizzesWorkspace() {
         <div class="practice-subtabs" role="tablist">
           <button type="button" class="practice-subtab-btn ${quizState.subTab === "create" ? "active" : ""}" data-q-tab="create">Create Quiz</button>
           <button type="button" class="practice-subtab-btn ${quizState.subTab === "saved" ? "active" : ""}" data-q-tab="saved">Saved Quizzes (${totalSaved})</button>
+          <button type="button" class="practice-subtab-btn ${quizState.subTab === "weak" ? "active" : ""}" data-q-tab="weak">
+            Weak Topics${missedCount > 0 ? ` <span class="rev-tab-badge">${missedCount}</span>` : ""}
+          </button>
         </div>
       </div>
       ${errHtml}
@@ -5921,9 +5957,16 @@ function renderQuizzesWorkspace() {
       btn.addEventListener("click", () => {
         quizState.subTab = btn.getAttribute("data-q-tab") || "create";
         quizState.errorMsg = "";
+        if (quizState.subTab === "weak" && typeof fetchWeakTopicsAnalytics === "function" && !quizState.weakAnalytics) {
+          fetchWeakTopicsAnalytics().then(() => renderQuizzesWorkspace());
+        }
         renderQuizzesWorkspace();
       });
     });
+
+    if (quizState.subTab === "weak" && typeof bindWeakTopicsEvents === "function") {
+      bindWeakTopicsEvents(quizzesWorkspaceView);
+    }
 
     const pickerEl = quizzesWorkspaceView.querySelector("#quizNotePicker");
     if (pickerEl) {
@@ -6268,7 +6311,10 @@ async function submitActiveQuiz(timedOut = false) {
     quizState.lastAttemptResult = data;
     quizState.reviewFilter = "all";
     quizState.view = "results";
-    await fetchAllQuizzes();
+    await Promise.all([
+      fetchAllQuizzes(),
+      typeof fetchWeakTopicsAnalytics === "function" ? fetchWeakTopicsAnalytics() : Promise.resolve(),
+    ]);
     renderQuizzesWorkspace();
   } catch (err) {
     console.error("submitActiveQuiz error:", err);
@@ -6505,7 +6551,10 @@ async function deleteQuizById(quizId) {
     if (!res.ok || data.status === "error") {
       throw new Error(data.detail || data.message || `HTTP ${res.status}`);
     }
-    await fetchAllQuizzes();
+    await Promise.all([
+      fetchAllQuizzes(),
+      typeof fetchWeakTopicsAnalytics === "function" ? fetchWeakTopicsAnalytics() : Promise.resolve(),
+    ]);
     renderQuizzesWorkspace();
   } catch (err) {
     console.error("deleteQuizById error:", err);
@@ -7527,3 +7576,591 @@ function renderSamplePaperViewer(panel) {
     console.error("renderSamplePaperViewer error:", err);
   }
 }
+
+
+// =========================================================================
+// PHASE 8A: WEAK TOPICS ANALYTICS & MISSED-QUESTION RETRY
+// =========================================================================
+
+quizState.weakAnalytics = null;
+quizState.loadingWeak = false;
+quizState.weakFilter = "all"; // "all" | "wrong" | "unanswered"
+quizState.weakTopicFilter = "all";
+
+async function fetchWeakTopicsAnalytics() {
+  try {
+    quizState.loadingWeak = true;
+    const res = await fetch(`${API_BASE}/analytics/weak-topics?limit=30`);
+    const data = await res.json();
+    if (!res.ok || data.status === "error") {
+      throw new Error(data.detail || data.message || `HTTP ${res.status}`);
+    }
+    quizState.weakAnalytics = data;
+  } catch (err) {
+    console.error("fetchWeakTopicsAnalytics error:", err);
+  } finally {
+    quizState.loadingWeak = false;
+  }
+}
+
+function renderWeakTopicsBodyHtml() {
+  try {
+    if (quizState.loadingWeak && !quizState.weakAnalytics) {
+      return `<div class="loading">Analyzing quiz performance...</div>`;
+    }
+    const data = quizState.weakAnalytics;
+    if (!data || Number(data.total_attempts || 0) === 0) {
+      return `
+        <div class="rev-empty-card">
+          <p>No quiz attempts recorded yet. Take a quiz first to see your topic accuracy and missed questions.</p>
+          <div class="rev-empty-actions">
+            <button type="button" id="btnWeakGoCreate" class="btn-rev-primary">Create a Quiz</button>
+          </div>
+        </div>
+      `;
+    }
+
+    const topics = Array.isArray(data.weak_topics) ? data.weak_topics : [];
+    const missed = Array.isArray(data.missed_questions) ? data.missed_questions : [];
+
+    const topicsHtml =
+      topics.length === 0
+        ? ""
+        : `<div class="quiz-saved-section-title" style="margin-top:4px;">Topic Breakdown</div>
+           <div class="quiz-saved-list" style="margin-bottom:18px;">
+             ${topics
+               .map((t) => {
+                 const acc = Number(t.accuracy_pct || 0);
+                 const barCls = acc < 50 ? "wt-red" : acc < 75 ? "wt-amber" : "wt-green";
+                 const missedInTopic =
+                   t.missed_count !== undefined
+                     ? Number(t.missed_count || 0)
+                     : Number(t.wrong_count || 0) + Number(t.unanswered_count || 0);
+                 const isTopicSelected =
+                   quizState.weakTopicFilter !== "all" &&
+                   String(quizState.weakTopicFilter).trim().toLowerCase() === String(t.topic || "").trim().toLowerCase();
+                 const statusPill =
+                   missedInTopic === 0
+                     ? `<span class="wt-status-pill wt-mastered">Mastered</span>`
+                     : `<span class="wt-status-pill wt-needs-review">Needs Review</span>`;
+                 return `
+                   <div class="wt-topic-card wt-topic-clickable ${isTopicSelected ? "active" : ""}" data-topic-filter="${escapeHtml(t.topic)}" title="Click to filter missed questions by this topic">
+                     <div class="wt-topic-info">
+                       <div class="wt-topic-title-row">
+                         <span>${escapeHtml(t.topic)}</span>
+                         <span>${Math.round(acc)}% (${t.correct_count}/${t.total_count} correct · ${missedInTopic} missed)</span>
+                       </div>
+                       <div class="wt-progress-track">
+                         <div class="wt-progress-fill ${barCls}" style="width:${Math.max(4, Math.min(100, acc))}%;"></div>
+                       </div>
+                     </div>
+                     <div>${statusPill}</div>
+                   </div>
+                 `;
+               })
+               .join("")}
+           </div>`;
+
+    let missedSectionHtml = "";
+    if (missed.length === 0) {
+      missedSectionHtml = `
+        <div class="rev-empty-card">
+          <p>All caught up — no missed questions to review.</p>
+        </div>
+      `;
+    } else {
+      const uniqueTopics = Array.from(new Set(missed.map((m) => String(m.topic || "").trim()).filter(Boolean)));
+      const filteredMissed = missed.filter((m) => {
+        if (quizState.weakFilter === "wrong" && m.was_unanswered) return false;
+        if (quizState.weakFilter === "unanswered" && !m.was_unanswered) return false;
+        if (quizState.weakTopicFilter !== "all" && String(m.topic || "").trim().toLowerCase() !== quizState.weakTopicFilter.toLowerCase()) {
+          return false;
+        }
+        return true;
+      });
+      const isFiltered = quizState.weakFilter !== "all" || quizState.weakTopicFilter !== "all";
+      const letters = ["A", "B", "C", "D"];
+
+      missedSectionHtml = `
+        <div class="wt-action-bar">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            ${[
+              { k: "all", l: `All (${missed.length})` },
+              { k: "wrong", l: `Wrong (${missed.filter((m) => !m.was_unanswered).length})` },
+              { k: "unanswered", l: `Unanswered (${missed.filter((m) => m.was_unanswered).length})` },
+            ]
+              .map(
+                (f) =>
+                  `<button type="button" class="${quizState.weakFilter === f.k ? "btn-rev-primary" : "btn-rev-secondary"} btn-wt-filter" data-wt-filter="${f.k}" style="font-size:12px;padding:5px 10px;">${f.l}</button>`
+              )
+              .join("")}
+            ${
+              uniqueTopics.length > 0
+                ? `<select id="wtTopicFilterSelect" style="padding:5px 8px;border-radius:6px;border:1.5px solid #cbd5e1;font-size:12px;">
+                    <option value="all" ${quizState.weakTopicFilter === "all" ? "selected" : ""}>All Topics</option>
+                    ${uniqueTopics
+                      .map((tp) => `<option value="${escapeHtml(tp)}" ${quizState.weakTopicFilter.toLowerCase() === tp.toLowerCase() ? "selected" : ""}>${escapeHtml(tp)}</option>`)
+                      .join("")}
+                  </select>`
+                : ""
+            }
+            ${
+              isFiltered
+                ? `<button type="button" id="btnWtClearFilter" class="btn-rev-secondary" style="font-size:12px;padding:5px 10px;">Clear filter</button>`
+                : ""
+            }
+          </div>
+        </div>
+
+        <div class="quiz-review-list">
+          ${
+            filteredMissed.length === 0
+              ? `<div class="sidebar-empty" style="text-align:left;">No missed questions match this filter.</div>`
+              : filteredMissed
+                  .map((m) => {
+                    const isUnans = Boolean(m.was_unanswered || m.last_selected_index === null || m.last_selected_index === undefined);
+                    const statusBadge = isUnans
+                      ? `<span class="wt-status-pill wt-unanswered-badge">Unanswered</span>`
+                      : `<span class="wt-status-pill wt-wrong-badge">Wrong</span>`;
+                    const dateStr = m.last_attempted_at ? String(m.last_attempted_at).slice(0, 10) : "";
+
+                    return `
+                      <div class="quiz-review-card ${isUnans ? "rev-unanswered" : "rev-wrong"} wt-missed-card">
+                        <div class="quiz-question-top">
+                          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                            <span class="quiz-scope-badge">${escapeHtml(m.topic || "General")}</span>
+                            ${statusBadge}
+                          </div>
+                          <span style="font-size:11.5px;color:var(--text-muted);">
+                            ${escapeHtml(m.quiz_title || "Quiz")}${dateStr ? ` · ${escapeHtml(dateStr)}` : ""}
+                          </span>
+                        </div>
+                        <div class="quiz-question-text">${escapeHtml(m.question)}</div>
+                        ${isUnans ? `<div style="font-size:12px;font-weight:600;color:#d97706;margin-bottom:6px;">Not answered</div>` : ""}
+                        <div class="quiz-options-list">
+                          ${(m.options || [])
+                            .map((optText, oIdx) => {
+                              const isCorrectOpt = oIdx === m.correct_index;
+                              const isUserOpt = !isUnans && oIdx === m.last_selected_index;
+                              let optCls = "";
+                              let tag = "";
+                              if (isCorrectOpt) {
+                                optCls = "opt-correct";
+                                tag = "Correct answer";
+                              } else if (isUserOpt) {
+                                optCls = "opt-wrong";
+                                tag = "Your answer";
+                              }
+                              return `
+                                <div class="quiz-review-opt ${optCls}">
+                                  <span class="quiz-option-letter">${letters[oIdx] || oIdx + 1}</span>
+                                  <span style="flex:1;">${escapeHtml(optText)}</span>
+                                  ${tag ? `<span style="font-size:11px;font-weight:600;">${escapeHtml(tag)}</span>` : ""}
+                                </div>
+                              `;
+                            })
+                            .join("")}
+                        </div>
+                        ${
+                          m.explanation
+                            ? `<div class="quiz-explanation-box"><strong>Explanation:</strong> ${escapeHtml(m.explanation)}</div>`
+                            : ""
+                        }
+                        ${
+                          m.source_excerpt
+                            ? `<div class="quiz-source-excerpt">Source: "${escapeHtml(m.source_excerpt)}"</div>`
+                            : ""
+                        }
+                      </div>
+                    `;
+                  })
+                  .join("")
+          }
+        </div>
+      `;
+    }
+
+    return `
+      <div class="wt-stats-grid">
+        <div class="wt-stat-card">
+          <div class="wt-stat-label">Attempts</div>
+          <div class="wt-stat-value">${data.total_attempts}</div>
+        </div>
+        <div class="wt-stat-card">
+          <div class="wt-stat-label">Overall Accuracy</div>
+          <div class="wt-stat-value">${Math.round(Number(data.overall_accuracy_pct || 0))}%</div>
+        </div>
+        <div class="wt-stat-card">
+          <div class="wt-stat-label">Missed Questions</div>
+          <div class="wt-stat-value">${missed.length}</div>
+        </div>
+      </div>
+      ${topicsHtml}
+      <div class="quiz-saved-section-title">Missed Questions</div>
+      ${missedSectionHtml}
+    `;
+  } catch (err) {
+    console.error("renderWeakTopicsBodyHtml error:", err);
+    return "";
+  }
+}
+
+function bindWeakTopicsEvents(panel) {
+  try {
+    if (!panel) return;
+    const goCreate = panel.querySelector("#btnWeakGoCreate");
+    if (goCreate) {
+      goCreate.addEventListener("click", () => {
+        quizState.subTab = "create";
+        renderQuizzesWorkspace();
+      });
+    }
+
+    panel.querySelectorAll(".wt-topic-clickable").forEach((card) => {
+      card.addEventListener("click", () => {
+        const tp = card.getAttribute("data-topic-filter") || "all";
+        if (quizState.weakTopicFilter.toLowerCase() === tp.toLowerCase()) {
+          quizState.weakTopicFilter = "all";
+        } else {
+          quizState.weakTopicFilter = tp;
+        }
+        renderQuizzesWorkspace();
+      });
+    });
+
+    panel.querySelectorAll(".btn-wt-filter").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        quizState.weakFilter = btn.getAttribute("data-wt-filter") || "all";
+        renderQuizzesWorkspace();
+      });
+    });
+
+    const topicSel = panel.querySelector("#wtTopicFilterSelect");
+    if (topicSel) {
+      topicSel.addEventListener("change", () => {
+        quizState.weakTopicFilter = topicSel.value || "all";
+        renderQuizzesWorkspace();
+      });
+    }
+
+    const clearBtn = panel.querySelector("#btnWtClearFilter");
+    if (clearBtn) {
+      clearBtn.addEventListener("click", () => {
+        quizState.weakFilter = "all";
+        quizState.weakTopicFilter = "all";
+        renderQuizzesWorkspace();
+      });
+    }
+  } catch (err) {
+    console.error("bindWeakTopicsEvents error:", err);
+  }
+}
+
+// =========================================================================
+// PHASE 8A: GLOBAL SEARCH COMMAND PALETTE (Ctrl+K)
+// =========================================================================
+
+const globalSearchTriggerBtn = document.getElementById("globalSearchTriggerBtn");
+const globalSearchModal = document.getElementById("globalSearchModal");
+const globalSearchInput = document.getElementById("globalSearchInput");
+const globalSearchFilters = document.getElementById("globalSearchFilters");
+const globalSearchResults = document.getElementById("globalSearchResults");
+
+const globalSearchState = {
+  isOpen: false,
+  query: "",
+  type: "all",
+  loading: false,
+  flatItems: [],
+  activeIndex: 0,
+  debounceTimer: null,
+  abortController: null,
+};
+
+function highlightMatchEscaped(rawText, query) {
+  try {
+    const text = String(rawText || "");
+    const q = String(query || "").trim();
+    if (!q) return escapeHtml(text);
+    const lowerText = text.toLowerCase();
+    const lowerQ = q.toLowerCase();
+    const idx = lowerText.indexOf(lowerQ);
+    if (idx === -1) return escapeHtml(text);
+    const before = escapeHtml(text.slice(0, idx));
+    const match = escapeHtml(text.slice(idx, idx + q.length));
+    const after = escapeHtml(text.slice(idx + q.length));
+    return `${before}<mark>${match}</mark>${after}`;
+  } catch (_) {
+    return escapeHtml(rawText || "");
+  }
+}
+
+function openGlobalSearchPalette() {
+  try {
+    if (!globalSearchModal) return;
+    globalSearchState.isOpen = true;
+    globalSearchModal.classList.remove("hidden");
+    if (globalSearchInput) {
+      globalSearchInput.focus();
+      globalSearchInput.select();
+    }
+  } catch (err) {
+    console.error("openGlobalSearchPalette error:", err);
+  }
+}
+
+function closeGlobalSearchPalette() {
+  try {
+    if (!globalSearchModal) return;
+    globalSearchState.isOpen = false;
+    globalSearchModal.classList.add("hidden");
+    if (globalSearchState.abortController) {
+      try {
+        globalSearchState.abortController.abort();
+      } catch (_) {}
+      globalSearchState.abortController = null;
+    }
+  } catch (err) {
+    console.error("closeGlobalSearchPalette error:", err);
+  }
+}
+
+async function runGlobalSearchFetch(query, type) {
+  try {
+    if (globalSearchState.abortController) {
+      try {
+        globalSearchState.abortController.abort();
+      } catch (_) {}
+    }
+    const cleanQ = String(query || "").trim();
+    if (!cleanQ) {
+      globalSearchState.flatItems = [];
+      globalSearchState.activeIndex = 0;
+      if (globalSearchResults) {
+        globalSearchResults.innerHTML = `<div class="cmd-palette-empty">Search notes, folders, quizzes, and sample papers...</div>`;
+      }
+      return;
+    }
+
+    const controller = new AbortController();
+    globalSearchState.abortController = controller;
+    globalSearchState.loading = true;
+    if (globalSearchResults) {
+      globalSearchResults.innerHTML = `<div class="cmd-palette-empty">Searching...</div>`;
+    }
+
+    const params = new URLSearchParams({ q: cleanQ, type: type || "all", limit: "8" });
+    const res = await fetch(`${API_BASE}/search?${params.toString()}`, {
+      signal: controller.signal,
+    });
+    const data = await res.json();
+    if (!res.ok || data.status === "error") {
+      throw new Error(data.detail || data.message || `HTTP ${res.status}`);
+    }
+    renderGlobalSearchResults(data, cleanQ);
+  } catch (err) {
+    if (err && err.name === "AbortError") return;
+    console.error("runGlobalSearchFetch error:", err);
+    if (globalSearchResults) {
+      globalSearchResults.innerHTML = `<div class="cmd-palette-empty">Could not complete search. Please try again.</div>`;
+    }
+  } finally {
+    globalSearchState.loading = false;
+  }
+}
+
+function renderGlobalSearchResults(data, query) {
+  try {
+    if (!globalSearchResults) return;
+    const flat = [];
+    const groups = [
+      { key: "notes", label: "Notes", icon: "📄", items: data.notes || [] },
+      { key: "folders", label: "Folders", icon: "📁", items: data.folders || [] },
+      { key: "quizzes", label: "Quizzes", icon: "📝", items: data.quizzes || [] },
+      { key: "sample_papers", label: "Sample Papers", icon: "📋", items: data.sample_papers || [] },
+    ];
+
+    let html = "";
+    groups.forEach((grp) => {
+      if (!grp.items || grp.items.length === 0) return;
+      html += `<div class="cmd-palette-group-label">${grp.label}</div>`;
+      grp.items.forEach((item) => {
+        const flatIdx = flat.length;
+        flat.push({ kind: grp.key, item });
+
+        let titleHtml = "";
+        let metaText = "";
+        let snippetHtml = "";
+
+        if (grp.key === "notes") {
+          titleHtml = highlightMatchEscaped(item.title, query);
+          metaText = `${item.subject} / ${item.unit}`;
+          if (item.snippet) {
+            snippetHtml = `<div class="cmd-palette-item-snippet">${highlightMatchEscaped(item.snippet, query)}</div>`;
+          }
+        } else if (grp.key === "folders") {
+          titleHtml = highlightMatchEscaped(`${item.subject} / ${item.unit}`, query);
+          metaText = `${item.note_count} ${item.note_count === 1 ? "note" : "notes"}`;
+        } else if (grp.key === "quizzes") {
+          titleHtml = highlightMatchEscaped(item.title, query);
+          const mins = item.time_limit_seconds > 0 ? `${Math.round(item.time_limit_seconds / 60)} min` : "Untimed";
+          metaText = `${item.num_questions} MCQs · ${item.difficulty} · ${mins}`;
+        } else if (grp.key === "sample_papers") {
+          titleHtml = highlightMatchEscaped(item.title, query);
+          metaText = `${item.subject ? item.subject + " · " : ""}${item.total_marks}M · ${item.duration_minutes} min`;
+        }
+
+        html += `
+          <div class="cmd-palette-item ${flatIdx === 0 ? "active" : ""}" data-gs-idx="${flatIdx}" role="option">
+            <span class="cmd-palette-item-icon">${grp.icon}</span>
+            <div class="cmd-palette-item-main">
+              <div class="cmd-palette-item-title">${titleHtml}</div>
+              <div class="cmd-palette-item-meta">${escapeHtml(metaText)}</div>
+              ${snippetHtml}
+            </div>
+          </div>
+        `;
+      });
+    });
+
+    globalSearchState.flatItems = flat;
+    globalSearchState.activeIndex = 0;
+
+    if (flat.length === 0) {
+      globalSearchResults.innerHTML = `<div class="cmd-palette-empty">No matches found for "${escapeHtml(query)}"</div>`;
+      return;
+    }
+
+    globalSearchResults.innerHTML = html;
+    globalSearchResults.querySelectorAll(".cmd-palette-item").forEach((el) => {
+      el.addEventListener("click", () => {
+        const idx = Number(el.getAttribute("data-gs-idx"));
+        if (!Number.isNaN(idx)) activateGlobalSearchItem(idx);
+      });
+    });
+  } catch (err) {
+    console.error("renderGlobalSearchResults error:", err);
+  }
+}
+
+function updateGlobalSearchActiveSelection() {
+  try {
+    if (!globalSearchResults) return;
+    const rows = globalSearchResults.querySelectorAll(".cmd-palette-item");
+    rows.forEach((el, idx) => {
+      const isAct = idx === globalSearchState.activeIndex;
+      el.classList.toggle("active", isAct);
+      if (isAct) el.scrollIntoView({ block: "nearest" });
+    });
+  } catch (_) {}
+}
+
+async function activateGlobalSearchItem(idx) {
+  try {
+    const entry = globalSearchState.flatItems[idx];
+    if (!entry) return;
+    closeGlobalSearchPalette();
+
+    if (entry.kind === "notes") {
+      await openSavedNote(entry.item.id);
+    } else if (entry.kind === "folders") {
+      if (!confirmLeaveActiveQuiz()) return;
+      showExtractorView();
+      const folderId = Number(entry.item.id);
+      const subj = String(entry.item.subject || "").trim();
+      if (subj) explorerState.expandedKeys.add(`subject:${subj.toLowerCase()}`);
+      let curr = (explorerState.folders || []).find((f) => Number(f.id) === folderId);
+      while (curr) {
+        explorerState.expandedKeys.add(`folder:${curr.id}`);
+        curr = curr.parent_id ? (explorerState.folders || []).find((f) => Number(f.id) === Number(curr.parent_id)) : null;
+      }
+      savePersistedExpandedIds(explorerState.expandedKeys);
+      renderExplorerTree();
+      if (explorerTree) {
+        const row = explorerTree.querySelector(`.explorer-folder-row[data-folder-id="${folderId}"]`);
+        if (row) row.scrollIntoView({ block: "center", behavior: "smooth" });
+      }
+    } else if (entry.kind === "quizzes") {
+      await openQuizzesWorkspace({ subTab: "saved" });
+      if (quizzesWorkspaceView) {
+        const card = quizzesWorkspaceView.querySelector(`.quiz-saved-item[data-quiz-id="${entry.item.id}"]`);
+        if (card) card.scrollIntoView({ block: "center", behavior: "smooth" });
+      }
+    } else if (entry.kind === "sample_papers") {
+      await openSamplePapersWorkspace({ subTab: "saved" });
+      await openSamplePaperById(entry.item.id);
+    }
+  } catch (err) {
+    console.error("activateGlobalSearchItem error:", err);
+  }
+}
+
+if (globalSearchTriggerBtn) {
+  globalSearchTriggerBtn.addEventListener("click", openGlobalSearchPalette);
+}
+
+if (globalSearchModal) {
+  globalSearchModal.addEventListener("click", (e) => {
+    if (e.target === globalSearchModal) closeGlobalSearchPalette();
+  });
+}
+
+if (globalSearchFilters) {
+  globalSearchFilters.querySelectorAll(".cmd-filter-pill").forEach((pill) => {
+    pill.addEventListener("click", () => {
+      globalSearchState.type = pill.getAttribute("data-gs-type") || "all";
+      globalSearchFilters.querySelectorAll(".cmd-filter-pill").forEach((p) =>
+        p.classList.toggle("active", p === pill)
+      );
+      if (globalSearchInput && globalSearchInput.value.trim()) {
+        runGlobalSearchFetch(globalSearchInput.value, globalSearchState.type);
+      }
+    });
+  });
+}
+
+if (globalSearchInput) {
+  globalSearchInput.addEventListener("input", () => {
+    globalSearchState.query = globalSearchInput.value;
+    clearTimeout(globalSearchState.debounceTimer);
+    globalSearchState.debounceTimer = setTimeout(() => {
+      runGlobalSearchFetch(globalSearchState.query, globalSearchState.type);
+    }, 180);
+  });
+
+  globalSearchInput.addEventListener("keydown", (e) => {
+    const len = globalSearchState.flatItems.length;
+    if (e.key === "ArrowDown" && len > 0) {
+      e.preventDefault();
+      globalSearchState.activeIndex = (globalSearchState.activeIndex + 1) % len;
+      updateGlobalSearchActiveSelection();
+    } else if (e.key === "ArrowUp" && len > 0) {
+      e.preventDefault();
+      globalSearchState.activeIndex = (globalSearchState.activeIndex - 1 + len) % len;
+      updateGlobalSearchActiveSelection();
+    } else if (e.key === "Enter" && len > 0) {
+      e.preventDefault();
+      activateGlobalSearchItem(globalSearchState.activeIndex);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      closeGlobalSearchPalette();
+    }
+  });
+}
+
+document.addEventListener("keydown", (e) => {
+  try {
+    if ((e.ctrlKey || e.metaKey) && String(e.key || "").toLowerCase() === "k") {
+      e.preventDefault();
+      if (globalSearchState.isOpen) closeGlobalSearchPalette();
+      else openGlobalSearchPalette();
+      return;
+    }
+    if (e.key === "Escape" && globalSearchState.isOpen) {
+      e.preventDefault();
+      closeGlobalSearchPalette();
+    }
+  } catch (err) {
+    console.error("Global search shortcut error:", err);
+  }
+});
