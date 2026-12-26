@@ -1,12 +1,9 @@
 <div align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="frontend/assets/logo-dark.png" />
-    <img src="frontend/assets/logo.png" alt="VidyaSetu-AI Logo" width="180" />
-  </picture>
-
+  <img src="frontend/assets/logo-mark.png" alt="VidyaSetu-AI Logo" width="140" />
   <h1>VidyaSetu-AI</h1>
   <p><strong>Multimodal Study Assistant • Extract, Visualize &amp; Revise</strong></p>
 </div>
+
 
 ---
 
