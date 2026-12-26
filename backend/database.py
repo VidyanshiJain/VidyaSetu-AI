@@ -1,6 +1,5 @@
 import json
 import os
-import shutil
 import sqlite3
 import traceback
 from datetime import datetime, timezone
@@ -8,7 +7,6 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "vidyasetuai.db"
-LEGACY_DB_PATH = BASE_DIR / "mockmind.db"
 
 
 def _now_iso() -> str:
@@ -30,18 +28,8 @@ def _get_connection() -> sqlite3.Connection:
 
 
 def init_db() -> None:
-    """Migrate legacy DB if needed, then create folders and notes tables if they do not exist."""
+    """Create database tables, columns, and indexes if they do not exist."""
     try:
-        try:
-            if not DB_PATH.exists() and LEGACY_DB_PATH.exists():
-                shutil.copy2(LEGACY_DB_PATH, DB_PATH)
-                print(
-                    f"Migrated legacy database from {LEGACY_DB_PATH.name} to {DB_PATH.name}.",
-                    flush=True,
-                )
-        except Exception as copy_err:
-            print(f"Legacy DB migration error: {copy_err}", flush=True)
-
         with _get_connection() as conn:
             conn.execute(
                 """
@@ -49,8 +37,9 @@ def init_db() -> None:
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     subject TEXT NOT NULL,
                     unit TEXT NOT NULL,
+                    user_id INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL,
-                    UNIQUE(subject, unit)
+                    UNIQUE(user_id, subject, unit)
                 )
                 """
             )
@@ -199,6 +188,28 @@ def init_db() -> None:
             )
             conn.execute(
                 """
+                CREATE TABLE IF NOT EXISTS users (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    full_name TEXT NOT NULL,
+                    email TEXT UNIQUE NOT NULL,
+                    password_hash TEXT NOT NULL,
+                    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS user_sessions (
+                    token_hash TEXT PRIMARY KEY,
+                    user_id INTEGER NOT NULL,
+                    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                    expires_at TEXT NOT NULL,
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+                )
+                """
+            )
+            conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS sample_papers (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     title TEXT NOT NULL,
@@ -212,66 +223,142 @@ def init_db() -> None:
                     include_answer_key INTEGER NOT NULL DEFAULT 1,
                     paper_json TEXT NOT NULL,
                     answer_key_json TEXT NOT NULL,
+                    user_id INTEGER DEFAULT NULL,
                     created_at TEXT NOT NULL
                 )
                 """
             )
+            for tbl_name in (
+                "folders",
+                "notes",
+                "quizzes",
+                "quiz_attempts",
+                "sample_papers",
+                "flashcards",
+                "revision_cheatsheets",
+                "recall_questions",
+                "note_summaries_mindmaps",
+            ):
+                try:
+                    t_cols = {
+                        row["name"]
+                        for row in conn.execute(f"PRAGMA table_info({tbl_name})").fetchall()
+                    }
+                    if "user_id" not in t_cols:
+                        conn.execute(f"ALTER TABLE {tbl_name} ADD COLUMN user_id INTEGER DEFAULT NULL")
+                except Exception as uid_mig_err:
+                    print(f"user_id migration check warning ({tbl_name}): {uid_mig_err}", flush=True)
             conn.commit()
     except Exception as e:
         traceback.print_exc()
         raise e
 
 
-def ensure_folder(subject: str, unit: str, parent_id: int = None) -> dict:
-    """Insert folder if it doesn't already exist and return folder record."""
+def ensure_folder(subject: str, unit: str, parent_id: int = None, user_id: int = None) -> dict:
+    """Insert folder if it doesn't already exist for user_id and return folder record."""
     try:
         clean_subject = (subject or "").strip() or "General"
         clean_unit = (unit or "").strip() or "Unit 1"
         now = _now_iso()
         with _get_connection() as conn:
             if parent_id is not None:
-                parent_row = conn.execute("SELECT id FROM folders WHERE id = ?", (int(parent_id),)).fetchone()
+                if user_id is not None:
+                    parent_row = conn.execute(
+                        "SELECT id FROM folders WHERE id = ? AND user_id = ?",
+                        (int(parent_id), int(user_id)),
+                    ).fetchone()
+                else:
+                    parent_row = conn.execute("SELECT id FROM folders WHERE id = ?", (int(parent_id),)).fetchone()
                 if not parent_row:
                     raise ValueError(f"Parent folder {parent_id} not found.")
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO folders (subject, unit, parent_id, created_at)
-                VALUES (?, ?, ?, ?)
-                """,
-                (clean_subject, clean_unit, parent_id, now),
-            )
-            conn.commit()
-            row = conn.execute(
-                "SELECT id, subject, unit, parent_id, created_at FROM folders WHERE subject = ? AND unit = ?",
-                (clean_subject, clean_unit),
-            ).fetchone()
+
+            if user_id is not None:
+                existing = conn.execute(
+                    "SELECT id, subject, unit, parent_id, user_id, created_at FROM folders WHERE subject = ? AND unit = ? AND user_id = ?",
+                    (clean_subject, clean_unit, int(user_id)),
+                ).fetchone()
+                if existing:
+                    return dict(existing)
+
+            try:
+                if user_id is not None:
+                    conn.execute(
+                        """
+                        INSERT INTO folders (subject, unit, parent_id, user_id, created_at)
+                        VALUES (?, ?, ?, ?, ?)
+                        """,
+                        (clean_subject, clean_unit, parent_id, int(user_id), now),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO folders (subject, unit, parent_id, created_at)
+                        VALUES (?, ?, ?, ?)
+                        """,
+                        (clean_subject, clean_unit, parent_id, now),
+                    )
+                conn.commit()
+            except sqlite3.IntegrityError:
+                pass
+
+            if user_id is not None:
+                row = conn.execute(
+                    "SELECT id, subject, unit, parent_id, user_id, created_at FROM folders WHERE subject = ? AND unit = ? AND user_id = ?",
+                    (clean_subject, clean_unit, int(user_id)),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT id, subject, unit, parent_id, created_at FROM folders WHERE subject = ? AND unit = ?",
+                    (clean_subject, clean_unit),
+                ).fetchone()
             return dict(row) if row else {"subject": clean_subject, "unit": clean_unit, "parent_id": parent_id}
     except Exception as e:
         traceback.print_exc()
         raise e
 
 
-def list_folders() -> list:
-    """Return all folders with parent_id, display name, direct note_count, and child_count."""
+def list_folders(user_id: int = None) -> list:
+    """Return folders scoped to user_id with parent_id, display name, direct note_count, and child_count."""
     try:
         with _get_connection() as conn:
-            rows = conn.execute(
-                """
-                SELECT
-                    f.id,
-                    f.subject,
-                    f.unit,
-                    f.parent_id,
-                    f.created_at,
-                    COUNT(DISTINCT n.id) AS note_count,
-                    (SELECT COUNT(*) FROM folders c WHERE c.parent_id = f.id) AS child_count
-                FROM folders f
-                LEFT JOIN notes n
-                    ON f.subject = n.subject AND f.unit = n.unit
-                GROUP BY f.id, f.subject, f.unit, f.parent_id, f.created_at
-                ORDER BY f.subject COLLATE NOCASE ASC, f.unit COLLATE NOCASE ASC
-                """
-            ).fetchall()
+            if user_id is not None:
+                rows = conn.execute(
+                    """
+                    SELECT
+                        f.id,
+                        f.subject,
+                        f.unit,
+                        f.parent_id,
+                        f.created_at,
+                        COUNT(DISTINCT n.id) AS note_count,
+                        (SELECT COUNT(*) FROM folders c WHERE c.parent_id = f.id AND c.user_id = f.user_id) AS child_count
+                    FROM folders f
+                    LEFT JOIN notes n
+                        ON f.subject = n.subject AND f.unit = n.unit AND n.user_id = f.user_id
+                    WHERE f.user_id = ?
+                    GROUP BY f.id, f.subject, f.unit, f.parent_id, f.created_at
+                    ORDER BY f.subject COLLATE NOCASE ASC, f.unit COLLATE NOCASE ASC
+                    """,
+                    (int(user_id),),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT
+                        f.id,
+                        f.subject,
+                        f.unit,
+                        f.parent_id,
+                        f.created_at,
+                        COUNT(DISTINCT n.id) AS note_count,
+                        (SELECT COUNT(*) FROM folders c WHERE c.parent_id = f.id) AS child_count
+                    FROM folders f
+                    LEFT JOIN notes n
+                        ON f.subject = n.subject AND f.unit = n.unit
+                    GROUP BY f.id, f.subject, f.unit, f.parent_id, f.created_at
+                    ORDER BY f.subject COLLATE NOCASE ASC, f.unit COLLATE NOCASE ASC
+                    """
+                ).fetchall()
             result = []
             for row in rows:
                 d = dict(row)
@@ -288,11 +375,14 @@ def list_folders() -> list:
         raise e
 
 
-def update_folder(folder_id: int, name: str = None, subject: str = None, unit: str = None, parent_id: int = None, update_parent: bool = False) -> dict:
+def update_folder(folder_id: int, name: str = None, subject: str = None, unit: str = None, parent_id: int = None, update_parent: bool = False, user_id: int = None) -> dict:
     """Rename or reparent a folder safely, preventing circular parenting and syncing note references."""
     try:
         with _get_connection() as conn:
-            existing = conn.execute("SELECT * FROM folders WHERE id = ?", (folder_id,)).fetchone()
+            if user_id is not None:
+                existing = conn.execute("SELECT * FROM folders WHERE id = ? AND user_id = ?", (folder_id, int(user_id))).fetchone()
+            else:
+                existing = conn.execute("SELECT * FROM folders WHERE id = ?", (folder_id,)).fetchone()
             if not existing:
                 return None
 
@@ -310,7 +400,10 @@ def update_folder(folder_id: int, name: str = None, subject: str = None, unit: s
                     if curr in visited:
                         raise ValueError("Circular folder nesting is not allowed.")
                     visited.add(curr)
-                    p_row = conn.execute("SELECT parent_id FROM folders WHERE id = ?", (curr,)).fetchone()
+                    if user_id is not None:
+                        p_row = conn.execute("SELECT parent_id FROM folders WHERE id = ? AND user_id = ?", (curr, int(user_id))).fetchone()
+                    else:
+                        p_row = conn.execute("SELECT parent_id FROM folders WHERE id = ?", (curr,)).fetchone()
                     if not p_row:
                         raise ValueError(f"Parent folder {curr} does not exist.")
                     curr = p_row["parent_id"]
@@ -334,10 +427,16 @@ def update_folder(folder_id: int, name: str = None, subject: str = None, unit: s
                 (new_subject, new_unit, new_parent_id, folder_id),
             )
             if new_subject != old_subject or new_unit != old_unit:
-                conn.execute(
-                    "UPDATE notes SET subject = ?, unit = ? WHERE subject = ? AND unit = ?",
-                    (new_subject, new_unit, old_subject, old_unit),
-                )
+                if user_id is not None:
+                    conn.execute(
+                        "UPDATE notes SET subject = ?, unit = ? WHERE subject = ? AND unit = ? AND user_id = ?",
+                        (new_subject, new_unit, old_subject, old_unit, int(user_id)),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE notes SET subject = ?, unit = ? WHERE subject = ? AND unit = ?",
+                        (new_subject, new_unit, old_subject, old_unit),
+                    )
             conn.commit()
             updated_row = conn.execute("SELECT id, subject, unit, parent_id, created_at FROM folders WHERE id = ?", (folder_id,)).fetchone()
             return dict(updated_row) if updated_row else None
@@ -348,29 +447,44 @@ def update_folder(folder_id: int, name: str = None, subject: str = None, unit: s
         raise e
 
 
-def _is_folder_empty_conn(conn: sqlite3.Connection, folder_id: int) -> tuple[bool, str]:
-    row = conn.execute("SELECT id, subject, unit FROM folders WHERE id = ?", (folder_id,)).fetchone()
+def _is_folder_empty_conn(conn: sqlite3.Connection, folder_id: int, user_id: int = None) -> tuple[bool, str]:
+    if user_id is not None:
+        row = conn.execute("SELECT id, subject, unit FROM folders WHERE id = ? AND user_id = ?", (folder_id, int(user_id))).fetchone()
+    else:
+        row = conn.execute("SELECT id, subject, unit FROM folders WHERE id = ?", (folder_id,)).fetchone()
     if not row:
         return False, "Folder not found"
-    note_cnt = conn.execute(
-        "SELECT COUNT(*) FROM notes WHERE subject = ? AND unit = ?",
-        (row["subject"], row["unit"]),
-    ).fetchone()[0]
+    if user_id is not None:
+        note_cnt = conn.execute(
+            "SELECT COUNT(*) FROM notes WHERE subject = ? AND unit = ? AND user_id = ?",
+            (row["subject"], row["unit"], int(user_id)),
+        ).fetchone()[0]
+    else:
+        note_cnt = conn.execute(
+            "SELECT COUNT(*) FROM notes WHERE subject = ? AND unit = ?",
+            (row["subject"], row["unit"]),
+        ).fetchone()[0]
     if note_cnt > 0:
         return False, f"Folder contains {note_cnt} note(s)"
-    child_cnt = conn.execute(
-        "SELECT COUNT(*) FROM folders WHERE parent_id = ?",
-        (folder_id,),
-    ).fetchone()[0]
+    if user_id is not None:
+        child_cnt = conn.execute(
+            "SELECT COUNT(*) FROM folders WHERE parent_id = ? AND user_id = ?",
+            (folder_id, int(user_id)),
+        ).fetchone()[0]
+    else:
+        child_cnt = conn.execute(
+            "SELECT COUNT(*) FROM folders WHERE parent_id = ?",
+            (folder_id,),
+        ).fetchone()[0]
     if child_cnt > 0:
         return False, f"Folder contains {child_cnt} subfolder(s)"
     return True, ""
 
 
-def list_empty_folders() -> list:
+def list_empty_folders(user_id: int = None) -> list:
     """Return all currently empty leaf folders (0 direct notes and 0 child subfolders)."""
     try:
-        all_folders = list_folders()
+        all_folders = list_folders(user_id=user_id)
         return [
             {
                 "id": f["id"],
@@ -387,11 +501,11 @@ def list_empty_folders() -> list:
         raise e
 
 
-def delete_folder_if_empty(folder_id: int) -> dict:
+def delete_folder_if_empty(folder_id: int, user_id: int = None) -> dict:
     """Delete a single folder only if it has 0 direct notes and 0 child subfolders."""
     try:
         with _get_connection() as conn:
-            is_empty, reason = _is_folder_empty_conn(conn, folder_id)
+            is_empty, reason = _is_folder_empty_conn(conn, folder_id, user_id=user_id)
             if not is_empty:
                 raise ValueError(f"Cannot delete folder: {reason}.")
             conn.execute("DELETE FROM folders WHERE id = ?", (folder_id,))
@@ -404,7 +518,7 @@ def delete_folder_if_empty(folder_id: int) -> dict:
         raise e
 
 
-def cleanup_empty_folders(folder_ids: list) -> dict:
+def cleanup_empty_folders(folder_ids: list, user_id: int = None) -> dict:
     """Re-verify each folder is empty inside a transaction and delete only verified empty folders."""
     try:
         deleted_ids = []
@@ -413,7 +527,7 @@ def cleanup_empty_folders(folder_ids: list) -> dict:
             for fid in folder_ids or []:
                 try:
                     fid_int = int(fid)
-                    is_empty, reason = _is_folder_empty_conn(conn, fid_int)
+                    is_empty, reason = _is_folder_empty_conn(conn, fid_int, user_id=user_id)
                     if is_empty:
                         conn.execute("DELETE FROM folders WHERE id = ?", (fid_int,))
                         deleted_ids.append(fid_int)
@@ -463,11 +577,12 @@ def _serialize_mindmap(payload: dict) -> str:
         return ""
 
 
-def create_note(payload: dict) -> int:
+def create_note(payload: dict, user_id: int = None) -> int:
     """Ensure folder exists, insert a new note, and return its id."""
     try:
+        eff_uid = int(user_id) if user_id is not None else int(payload.get("user_id") or 1)
         title = (payload.get("title") or "").strip() or "Untitled Note"
-        folder = ensure_folder(payload.get("subject", "General"), payload.get("unit", "Unit 1"))
+        folder = ensure_folder(payload.get("subject", "General"), payload.get("unit", "Unit 1"), user_id=eff_uid)
         source_type = (payload.get("source_type") or "image").strip()
         source_ref = str(payload.get("source_ref") or "")
         exact_html = str(payload.get("exact_html") or "")
@@ -485,10 +600,10 @@ def create_note(payload: dict) -> int:
                 INSERT INTO notes (
                     title, subject, unit, source_type, source_ref,
                     exact_html, exact_diagrams_json, mindmap_html, mindmap_json,
-                    is_partial, completed_chunks, total_chunks,
+                    is_partial, completed_chunks, total_chunks, user_id,
                     created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     title,
@@ -503,6 +618,7 @@ def create_note(payload: dict) -> int:
                     is_partial,
                     completed_chunks,
                     total_chunks,
+                    eff_uid,
                     now,
                     now,
                 ),
@@ -514,11 +630,11 @@ def create_note(payload: dict) -> int:
         raise e
 
 
-def update_note(note_id: int, payload: dict) -> bool:
+def update_note(note_id: int, payload: dict, user_id: int = None) -> bool:
     """Update an existing note's title, folder, HTML, visuals, and updated_at."""
     try:
         title = (payload.get("title") or "").strip() or "Untitled Note"
-        folder = ensure_folder(payload.get("subject", "General"), payload.get("unit", "Unit 1"))
+        folder = ensure_folder(payload.get("subject", "General"), payload.get("unit", "Unit 1"), user_id=user_id)
         source_type = (payload.get("source_type") or "image").strip()
         source_ref = str(payload.get("source_ref") or "")
         exact_html = str(payload.get("exact_html") or "")
@@ -531,41 +647,36 @@ def update_note(note_id: int, payload: dict) -> bool:
         now = _now_iso()
 
         with _get_connection() as conn:
-            cursor = conn.execute(
-                """
-                UPDATE notes
-                SET title = ?,
-                    subject = ?,
-                    unit = ?,
-                    source_type = ?,
-                    source_ref = ?,
-                    exact_html = ?,
-                    exact_diagrams_json = ?,
-                    mindmap_html = ?,
-                    mindmap_json = ?,
-                    is_partial = ?,
-                    completed_chunks = ?,
-                    total_chunks = ?,
-                    updated_at = ?
-                WHERE id = ?
-                """,
-                (
-                    title,
-                    folder["subject"],
-                    folder["unit"],
-                    source_type,
-                    source_ref,
-                    exact_html,
-                    exact_diagrams_json,
-                    mindmap_html,
-                    mindmap_json,
-                    is_partial,
-                    completed_chunks,
-                    total_chunks,
-                    now,
-                    note_id,
-                ),
-            )
+            if user_id is not None:
+                cursor = conn.execute(
+                    """
+                    UPDATE notes
+                    SET title = ?, subject = ?, unit = ?, source_type = ?, source_ref = ?,
+                        exact_html = ?, exact_diagrams_json = ?, mindmap_html = ?, mindmap_json = ?,
+                        is_partial = ?, completed_chunks = ?, total_chunks = ?, updated_at = ?
+                    WHERE id = ? AND user_id = ?
+                    """,
+                    (
+                        title, folder["subject"], folder["unit"], source_type, source_ref,
+                        exact_html, exact_diagrams_json, mindmap_html, mindmap_json,
+                        is_partial, completed_chunks, total_chunks, now, note_id, int(user_id),
+                    ),
+                )
+            else:
+                cursor = conn.execute(
+                    """
+                    UPDATE notes
+                    SET title = ?, subject = ?, unit = ?, source_type = ?, source_ref = ?,
+                        exact_html = ?, exact_diagrams_json = ?, mindmap_html = ?, mindmap_json = ?,
+                        is_partial = ?, completed_chunks = ?, total_chunks = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        title, folder["subject"], folder["unit"], source_type, source_ref,
+                        exact_html, exact_diagrams_json, mindmap_html, mindmap_json,
+                        is_partial, completed_chunks, total_chunks, now, note_id,
+                    ),
+                )
             conn.commit()
             return cursor.rowcount > 0
     except Exception as e:
@@ -573,8 +684,8 @@ def update_note(note_id: int, payload: dict) -> bool:
         raise e
 
 
-def list_notes(subject: str = None, unit: str = None, search_query: str = None) -> list:
-    """List lightweight note metadata filtered by subject, unit, and search_query."""
+def list_notes(subject: str = None, unit: str = None, search_query: str = None, user_id: int = None) -> list:
+    """List lightweight note metadata filtered by user_id, subject, unit, and search_query."""
     try:
         sql = """
             SELECT
@@ -585,6 +696,10 @@ def list_notes(subject: str = None, unit: str = None, search_query: str = None) 
             WHERE 1=1
         """
         params = []
+
+        if user_id is not None:
+            sql += " AND user_id = ?"
+            params.append(int(user_id))
 
         if subject and subject.strip():
             sql += " AND subject = ?"
@@ -612,11 +727,14 @@ def list_notes(subject: str = None, unit: str = None, search_query: str = None) 
         raise e
 
 
-def get_note_by_id(note_id: int):
+def get_note_by_id(note_id: int, user_id: int = None):
     """Return full note record with parsed exact_diagrams and mindmap_data."""
     try:
         with _get_connection() as conn:
-            row = conn.execute("SELECT * FROM notes WHERE id = ?", (note_id,)).fetchone()
+            if user_id is not None:
+                row = conn.execute("SELECT * FROM notes WHERE id = ? AND user_id = ?", (note_id, int(user_id))).fetchone()
+            else:
+                row = conn.execute("SELECT * FROM notes WHERE id = ?", (note_id,)).fetchone()
             if not row:
                 return None
 
@@ -644,7 +762,7 @@ def get_note_by_id(note_id: int):
         raise e
 
 
-def find_latest_note_by_source(source_type: str, source_ref: str):
+def find_latest_note_by_source(source_type: str, source_ref: str, user_id: int = None):
     """Return the most recently updated note matching a non-empty source_ref and source_type."""
     try:
         clean_ref = (source_ref or "").strip()
@@ -652,27 +770,30 @@ def find_latest_note_by_source(source_type: str, source_ref: str):
         if not clean_ref:
             return None
         with _get_connection() as conn:
+            uid_clause = " AND user_id = ?" if user_id is not None else ""
             if clean_type:
+                params = (clean_type, clean_ref, int(user_id)) if user_id is not None else (clean_type, clean_ref)
                 row = conn.execute(
-                    """
+                    f"""
                     SELECT id, title, subject, unit, source_type, source_ref, created_at, updated_at
                     FROM notes
-                    WHERE LOWER(source_type) = ? AND source_ref = ?
+                    WHERE LOWER(source_type) = ? AND source_ref = ?{uid_clause}
                     ORDER BY updated_at DESC, id DESC
                     LIMIT 1
                     """,
-                    (clean_type, clean_ref),
+                    params,
                 ).fetchone()
             else:
+                params = (clean_ref, int(user_id)) if user_id is not None else (clean_ref,)
                 row = conn.execute(
-                    """
+                    f"""
                     SELECT id, title, subject, unit, source_type, source_ref, created_at, updated_at
                     FROM notes
-                    WHERE source_ref = ?
+                    WHERE source_ref = ?{uid_clause}
                     ORDER BY updated_at DESC, id DESC
                     LIMIT 1
                     """,
-                    (clean_ref,),
+                    params,
                 ).fetchone()
             return dict(row) if row else None
     except Exception as e:
@@ -680,11 +801,14 @@ def find_latest_note_by_source(source_type: str, source_ref: str):
         raise e
 
 
-def delete_note(note_id: int) -> dict:
+def delete_note(note_id: int, user_id: int = None) -> dict:
     """Delete a note and its associated Phase 6 records; report if its folder became empty."""
     try:
         with _get_connection() as conn:
-            note_row = conn.execute("SELECT subject, unit FROM notes WHERE id = ?", (note_id,)).fetchone()
+            if user_id is not None:
+                note_row = conn.execute("SELECT subject, unit FROM notes WHERE id = ? AND user_id = ?", (note_id, int(user_id))).fetchone()
+            else:
+                note_row = conn.execute("SELECT subject, unit FROM notes WHERE id = ?", (note_id,)).fetchone()
             if not note_row:
                 return {"deleted": False, "emptied_folder": None}
 
@@ -696,10 +820,16 @@ def delete_note(note_id: int) -> dict:
 
             emptied_folder = None
             if cursor.rowcount > 0:
-                f_row = conn.execute(
-                    "SELECT id, subject, unit, parent_id FROM folders WHERE subject = ? AND unit = ?",
-                    (note_row["subject"], note_row["unit"]),
-                ).fetchone()
+                if user_id is not None:
+                    f_row = conn.execute(
+                        "SELECT id, subject, unit, parent_id FROM folders WHERE subject = ? AND unit = ? AND user_id = ?",
+                        (note_row["subject"], note_row["unit"], int(user_id)),
+                    ).fetchone()
+                else:
+                    f_row = conn.execute(
+                        "SELECT id, subject, unit, parent_id FROM folders WHERE subject = ? AND unit = ?",
+                        (note_row["subject"], note_row["unit"]),
+                    ).fetchone()
                 if f_row:
                     is_empty, _ = _is_folder_empty_conn(conn, f_row["id"])
                     if is_empty:
@@ -1036,10 +1166,12 @@ def get_scope_notes_for_quiz(
     folder_id: int = None,
     subject: str = None,
     note_ids: list[int] = None,
+    user_id: int = None,
 ) -> tuple[str, list[dict]]:
     """Collect notes for 'selected', 'note', 'folder' (including recursive subfolders), or 'subject' scope."""
     try:
         clean_scope = (scope_type or "").strip().lower()
+        uid_clause = " AND user_id = ?" if user_id is not None else ""
         with _get_connection() as conn:
             if clean_scope == "selected":
                 clean_ids = []
@@ -1053,9 +1185,10 @@ def get_scope_notes_for_quiz(
                 if not clean_ids:
                     raise ValueError("Please select at least one note.")
                 placeholders = ",".join("?" for _ in clean_ids)
+                params = tuple(clean_ids) + ((int(user_id),) if user_id is not None else ())
                 rows = conn.execute(
-                    f"SELECT * FROM notes WHERE id IN ({placeholders}) ORDER BY updated_at DESC, id DESC",
-                    tuple(clean_ids),
+                    f"SELECT * FROM notes WHERE id IN ({placeholders}){uid_clause} ORDER BY updated_at DESC, id DESC",
+                    params,
                 ).fetchall()
                 matched = [dict(r) for r in rows]
                 if not matched:
@@ -1069,7 +1202,8 @@ def get_scope_notes_for_quiz(
             if clean_scope == "note":
                 if not note_id:
                     raise ValueError("note_id is required for 'note' quiz scope.")
-                row = conn.execute("SELECT * FROM notes WHERE id = ?", (int(note_id),)).fetchone()
+                params = (int(note_id), int(user_id)) if user_id is not None else (int(note_id),)
+                row = conn.execute(f"SELECT * FROM notes WHERE id = ?{uid_clause}", params).fetchone()
                 if not row:
                     raise ValueError(f"Note {note_id} not found.")
                 n = dict(row)
@@ -1078,13 +1212,15 @@ def get_scope_notes_for_quiz(
             if clean_scope == "folder":
                 if not folder_id:
                     raise ValueError("folder_id is required for 'folder' quiz scope.")
-                all_folders = [dict(r) for r in conn.execute("SELECT id, subject, unit, parent_id FROM folders").fetchall()]
+                if user_id is not None:
+                    all_folders = [dict(r) for r in conn.execute("SELECT id, subject, unit, parent_id FROM folders WHERE user_id = ?", (int(user_id),)).fetchall()]
+                else:
+                    all_folders = [dict(r) for r in conn.execute("SELECT id, subject, unit, parent_id FROM folders").fetchall()]
                 by_id = {int(f["id"]): f for f in all_folders}
                 target_folder = by_id.get(int(folder_id))
                 if not target_folder:
                     raise ValueError(f"Folder {folder_id} not found.")
 
-                # Collect target folder + all recursive descendant folders
                 children_map: dict[int, list[int]] = {}
                 for f in all_folders:
                     pid = f.get("parent_id")
@@ -1105,9 +1241,10 @@ def get_scope_notes_for_quiz(
                     f_obj = by_id.get(fid)
                     if not f_obj:
                         continue
+                    params = (f_obj["subject"], f_obj["unit"], int(user_id)) if user_id is not None else (f_obj["subject"], f_obj["unit"])
                     rows = conn.execute(
-                        "SELECT * FROM notes WHERE subject = ? AND unit = ? ORDER BY updated_at DESC, id DESC",
-                        (f_obj["subject"], f_obj["unit"]),
+                        f"SELECT * FROM notes WHERE subject = ? AND unit = ?{uid_clause} ORDER BY updated_at DESC, id DESC",
+                        params,
                     ).fetchall()
                     matched_notes.extend(dict(r) for r in rows)
 
@@ -1122,9 +1259,10 @@ def get_scope_notes_for_quiz(
                 clean_subj = (subject or "").strip()
                 if not clean_subj:
                     raise ValueError("subject is required for 'subject' quiz scope.")
+                params = (clean_subj.lower(), int(user_id)) if user_id is not None else (clean_subj.lower(),)
                 rows = conn.execute(
-                    "SELECT * FROM notes WHERE LOWER(TRIM(subject)) = ? ORDER BY updated_at DESC, id DESC",
-                    (clean_subj.lower(),),
+                    f"SELECT * FROM notes WHERE LOWER(TRIM(subject)) = ?{uid_clause} ORDER BY updated_at DESC, id DESC",
+                    params,
                 ).fetchall()
                 return f"{clean_subj} Quiz", [dict(r) for r in rows]
 
@@ -1187,6 +1325,7 @@ def create_quiz(
     time_limit_seconds: int,
     questions_list: list[dict],
     note_ids: list[int] = None,
+    user_id: int = None,
 ) -> dict:
     """Insert a new quiz into quizzes and return the stored record."""
     try:
@@ -1201,9 +1340,9 @@ def create_quiz(
                 """
                 INSERT INTO quizzes (
                     title, scope_type, note_id, folder_id, subject,
-                    difficulty, num_questions, time_limit_seconds, questions_json, note_ids_json, created_at
+                    difficulty, num_questions, time_limit_seconds, questions_json, note_ids_json, user_id, created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     (title or "Study Quiz").strip(),
@@ -1216,22 +1355,26 @@ def create_quiz(
                     max(0, int(time_limit_seconds or 0)),
                     q_json,
                     nids_json,
+                    int(user_id) if user_id is not None else None,
                     now,
                 ),
             )
             conn.commit()
             quiz_id = int(cursor.lastrowid)
-        return get_quiz_by_id(quiz_id)
+        return get_quiz_by_id(quiz_id, user_id=user_id)
     except Exception as e:
         traceback.print_exc()
         raise e
 
 
-def get_quiz_by_id(quiz_id: int):
+def get_quiz_by_id(quiz_id: int, user_id: int = None):
     """Return full quiz record with parsed questions list (or None)."""
     try:
         with _get_connection() as conn:
-            row = conn.execute("SELECT * FROM quizzes WHERE id = ?", (int(quiz_id),)).fetchone()
+            if user_id is not None:
+                row = conn.execute("SELECT * FROM quizzes WHERE id = ? AND user_id = ?", (int(quiz_id), int(user_id))).fetchone()
+            else:
+                row = conn.execute("SELECT * FROM quizzes WHERE id = ?", (int(quiz_id),)).fetchone()
             if not row:
                 return None
             q = dict(row)
@@ -1245,7 +1388,7 @@ def get_quiz_by_id(quiz_id: int):
         raise e
 
 
-def list_quizzes(note_id: int = None, folder_id: int = None, subject: str = None) -> list[dict]:
+def list_quizzes(note_id: int = None, folder_id: int = None, subject: str = None, user_id: int = None) -> list[dict]:
     """List saved quizzes (newest first) with attempt stats, without answer keys."""
     try:
         sql = """
@@ -1273,6 +1416,9 @@ def list_quizzes(note_id: int = None, folder_id: int = None, subject: str = None
             WHERE 1=1
         """
         params = []
+        if user_id is not None:
+            sql += " AND q.user_id = ?"
+            params.append(int(user_id))
         if note_id is not None:
             sql += " AND q.note_id = ?"
             params.append(int(note_id))
@@ -1362,10 +1508,11 @@ def submit_quiz_attempt(
     answers: dict,
     time_taken_seconds: int = 0,
     timed_out: bool = False,
+    user_id: int = None,
 ):
     """Grade answers on the server, persist quiz_attempts row, and return full review payload."""
     try:
-        quiz = get_quiz_by_id(quiz_id)
+        quiz = get_quiz_by_id(quiz_id, user_id=user_id)
         if not quiz:
             return None
         questions = quiz.get("questions") or []
@@ -1374,15 +1521,16 @@ def submit_quiz_attempt(
         clean_time = max(0, int(time_taken_seconds or 0))
         timed_out_int = 1 if timed_out else 0
         ans_json = json.dumps({str(k): v for k, v in (answers or {}).items()})
+        eff_uid = int(user_id) if user_id is not None else quiz.get("user_id")
 
         with _get_connection() as conn:
             cursor = conn.execute(
                 """
                 INSERT INTO quiz_attempts (
                     quiz_id, answers_json, score, total_questions, percentage,
-                    time_taken_seconds, timed_out, submitted_at
+                    time_taken_seconds, timed_out, user_id, submitted_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     int(quiz_id),
@@ -1392,6 +1540,7 @@ def submit_quiz_attempt(
                     graded["percentage"],
                     clean_time,
                     timed_out_int,
+                    int(eff_uid) if eff_uid is not None else None,
                     now,
                 ),
             )
@@ -1412,19 +1561,30 @@ def submit_quiz_attempt(
         raise e
 
 
-def list_quiz_attempts(quiz_id: int) -> list[dict]:
+def list_quiz_attempts(quiz_id: int, user_id: int = None) -> list[dict]:
     """Return attempt summaries (newest first) for a quiz."""
     try:
         with _get_connection() as conn:
-            rows = conn.execute(
-                """
-                SELECT id, quiz_id, score, total_questions, percentage, time_taken_seconds, timed_out, submitted_at
-                FROM quiz_attempts
-                WHERE quiz_id = ?
-                ORDER BY submitted_at DESC, id DESC
-                """,
-                (int(quiz_id),),
-            ).fetchall()
+            if user_id is not None:
+                rows = conn.execute(
+                    """
+                    SELECT id, quiz_id, score, total_questions, percentage, time_taken_seconds, timed_out, submitted_at
+                    FROM quiz_attempts
+                    WHERE quiz_id = ? AND user_id = ?
+                    ORDER BY submitted_at DESC, id DESC
+                    """,
+                    (int(quiz_id), int(user_id)),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT id, quiz_id, score, total_questions, percentage, time_taken_seconds, timed_out, submitted_at
+                    FROM quiz_attempts
+                    WHERE quiz_id = ?
+                    ORDER BY submitted_at DESC, id DESC
+                    """,
+                    (int(quiz_id),),
+                ).fetchall()
             out = []
             for r in rows:
                 d = dict(r)
@@ -1436,17 +1596,23 @@ def list_quiz_attempts(quiz_id: int) -> list[dict]:
         raise e
 
 
-def get_quiz_attempt_detail(quiz_id: int, attempt_id: int):
+def get_quiz_attempt_detail(quiz_id: int, attempt_id: int, user_id: int = None):
     """Return full review breakdown for a specific past quiz attempt."""
     try:
-        quiz = get_quiz_by_id(quiz_id)
+        quiz = get_quiz_by_id(quiz_id, user_id=user_id)
         if not quiz:
             return None
         with _get_connection() as conn:
-            row = conn.execute(
-                "SELECT * FROM quiz_attempts WHERE id = ? AND quiz_id = ?",
-                (int(attempt_id), int(quiz_id)),
-            ).fetchone()
+            if user_id is not None:
+                row = conn.execute(
+                    "SELECT * FROM quiz_attempts WHERE id = ? AND quiz_id = ? AND user_id = ?",
+                    (int(attempt_id), int(quiz_id), int(user_id)),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM quiz_attempts WHERE id = ? AND quiz_id = ?",
+                    (int(attempt_id), int(quiz_id)),
+                ).fetchone()
             if not row:
                 return None
             att = dict(row)
@@ -1469,10 +1635,14 @@ def get_quiz_attempt_detail(quiz_id: int, attempt_id: int):
         raise e
 
 
-def delete_quiz(quiz_id: int) -> bool:
+def delete_quiz(quiz_id: int, user_id: int = None) -> bool:
     """Delete a quiz and its quiz_attempts explicitly inside a transaction."""
     try:
         with _get_connection() as conn:
+            if user_id is not None:
+                own = conn.execute("SELECT id FROM quizzes WHERE id = ? AND user_id = ?", (int(quiz_id), int(user_id))).fetchone()
+                if not own:
+                    return False
             conn.execute("DELETE FROM quiz_attempts WHERE quiz_id = ?", (int(quiz_id),))
             cursor = conn.execute("DELETE FROM quizzes WHERE id = ?", (int(quiz_id),))
             conn.commit()
@@ -1487,7 +1657,7 @@ def delete_quiz(quiz_id: int) -> bool:
 # =========================================================================
 
 
-def get_notes_by_ids(note_ids: list[int]) -> list[dict]:
+def get_notes_by_ids(note_ids: list[int], user_id: int = None) -> list[dict]:
     """Fetch saved notes matching a list of IDs."""
     try:
         clean_ids = []
@@ -1501,10 +1671,12 @@ def get_notes_by_ids(note_ids: list[int]) -> list[dict]:
         if not clean_ids:
             return []
         placeholders = ",".join("?" for _ in clean_ids)
+        uid_clause = " AND user_id = ?" if user_id is not None else ""
+        params = tuple(clean_ids) + ((int(user_id),) if user_id is not None else ())
         with _get_connection() as conn:
             rows = conn.execute(
-                f"SELECT * FROM notes WHERE id IN ({placeholders}) ORDER BY updated_at DESC, id DESC",
-                tuple(clean_ids),
+                f"SELECT * FROM notes WHERE id IN ({placeholders}){uid_clause} ORDER BY updated_at DESC, id DESC",
+                params,
             ).fetchall()
             return [dict(r) for r in rows]
     except Exception as e:
@@ -1524,6 +1696,7 @@ def create_sample_paper(
     include_answer_key: bool,
     paper: dict,
     answer_key: list[dict],
+    user_id: int = None,
 ) -> dict:
     """Insert a new sample paper into sample_papers and return the full record."""
     try:
@@ -1539,9 +1712,9 @@ def create_sample_paper(
                 INSERT INTO sample_papers (
                     title, subject, source_mode, source_filenames_json, note_ids_json,
                     pattern_summary, total_marks, duration_minutes, include_answer_key,
-                    paper_json, answer_key_json, created_at
+                    paper_json, answer_key_json, user_id, created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     (title or "Sample Question Paper").strip(),
@@ -1555,29 +1728,42 @@ def create_sample_paper(
                     1 if include_answer_key else 0,
                     paper_json,
                     ak_json,
+                    int(user_id) if user_id is not None else None,
                     now,
                 ),
             )
             conn.commit()
             paper_id = int(cursor.lastrowid)
-        return get_sample_paper_by_id(paper_id)
+        return get_sample_paper_by_id(paper_id, user_id=user_id)
     except Exception as e:
         traceback.print_exc()
         raise e
 
 
-def list_sample_papers() -> list[dict]:
+def list_sample_papers(user_id: int = None) -> list[dict]:
     """List saved sample papers (newest first) with summary metadata."""
     try:
         with _get_connection() as conn:
-            rows = conn.execute(
-                """
-                SELECT id, title, subject, source_mode, source_filenames_json, note_ids_json,
-                       pattern_summary, total_marks, duration_minutes, include_answer_key, created_at
-                FROM sample_papers
-                ORDER BY created_at DESC, id DESC
-                """
-            ).fetchall()
+            if user_id is not None:
+                rows = conn.execute(
+                    """
+                    SELECT id, title, subject, source_mode, source_filenames_json, note_ids_json,
+                           pattern_summary, total_marks, duration_minutes, include_answer_key, created_at
+                    FROM sample_papers
+                    WHERE user_id = ?
+                    ORDER BY created_at DESC, id DESC
+                    """,
+                    (int(user_id),),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT id, title, subject, source_mode, source_filenames_json, note_ids_json,
+                           pattern_summary, total_marks, duration_minutes, include_answer_key, created_at
+                    FROM sample_papers
+                    ORDER BY created_at DESC, id DESC
+                    """
+                ).fetchall()
             out = []
             for r in rows:
                 d = dict(r)
@@ -1597,14 +1783,20 @@ def list_sample_papers() -> list[dict]:
         raise e
 
 
-def get_sample_paper_by_id(paper_id: int):
+def get_sample_paper_by_id(paper_id: int, user_id: int = None):
     """Return full sample paper record including parsed paper and answer_key (or None)."""
     try:
         with _get_connection() as conn:
-            row = conn.execute(
-                "SELECT * FROM sample_papers WHERE id = ?",
-                (int(paper_id),),
-            ).fetchone()
+            if user_id is not None:
+                row = conn.execute(
+                    "SELECT * FROM sample_papers WHERE id = ? AND user_id = ?",
+                    (int(paper_id), int(user_id)),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM sample_papers WHERE id = ?",
+                    (int(paper_id),),
+                ).fetchone()
             if not row:
                 return None
             d = dict(row)
@@ -1631,11 +1823,14 @@ def get_sample_paper_by_id(paper_id: int):
         raise e
 
 
-def delete_sample_paper(paper_id: int) -> bool:
+def delete_sample_paper(paper_id: int, user_id: int = None) -> bool:
     """Delete a sample paper by id. Returns True if deleted."""
     try:
         with _get_connection() as conn:
-            cursor = conn.execute("DELETE FROM sample_papers WHERE id = ?", (int(paper_id),))
+            if user_id is not None:
+                cursor = conn.execute("DELETE FROM sample_papers WHERE id = ? AND user_id = ?", (int(paper_id), int(user_id)))
+            else:
+                cursor = conn.execute("DELETE FROM sample_papers WHERE id = ?", (int(paper_id),))
             conn.commit()
             return cursor.rowcount > 0
     except Exception as e:
@@ -1643,23 +1838,33 @@ def delete_sample_paper(paper_id: int) -> bool:
         raise e
 
 
-def update_sample_paper_answer_key(paper_id: int, answer_key: list[dict]):
+def update_sample_paper_answer_key(paper_id: int, answer_key: list[dict], user_id: int = None):
     """Update only answer_key_json and include_answer_key=1 for an existing sample paper."""
     try:
         ak_json = json.dumps(answer_key or [], ensure_ascii=False)
         with _get_connection() as conn:
-            cursor = conn.execute(
-                """
-                UPDATE sample_papers
-                SET answer_key_json = ?, include_answer_key = 1
-                WHERE id = ?
-                """,
-                (ak_json, int(paper_id)),
-            )
+            if user_id is not None:
+                cursor = conn.execute(
+                    """
+                    UPDATE sample_papers
+                    SET answer_key_json = ?, include_answer_key = 1
+                    WHERE id = ? AND user_id = ?
+                    """,
+                    (ak_json, int(paper_id), int(user_id)),
+                )
+            else:
+                cursor = conn.execute(
+                    """
+                    UPDATE sample_papers
+                    SET answer_key_json = ?, include_answer_key = 1
+                    WHERE id = ?
+                    """,
+                    (ak_json, int(paper_id)),
+                )
             conn.commit()
             if cursor.rowcount == 0:
                 return None
-        return get_sample_paper_by_id(paper_id)
+        return get_sample_paper_by_id(paper_id, user_id=user_id)
     except Exception as e:
         traceback.print_exc()
         raise e
@@ -1706,8 +1911,8 @@ def _build_snippet(plain_text: str, query: str, radius: int = 58) -> str:
     return f"{prefix}{plain_text[start:end].strip()}{suffix}"
 
 
-def global_search_db(q: str, search_type: str = "all", limit: int = 8) -> dict:
-    """Search across notes, folders, quizzes, and sample_papers with parameterized LIKE queries."""
+def global_search_db(q: str, search_type: str = "all", limit: int = 8, user_id: int = None) -> dict:
+    """Search across notes, folders, quizzes, and sample_papers scoped to user_id."""
     try:
         clean_q = (q or "").strip()
         if not clean_q:
@@ -1725,6 +1930,8 @@ def global_search_db(q: str, search_type: str = "all", limit: int = 8) -> dict:
             clean_type = "all"
         safe_limit = max(1, min(int(limit or 8), 25))
         like_pat = f"%{_escape_like(clean_q.lower())}%"
+        uid_clause = " AND user_id = ?" if user_id is not None else ""
+        uid_arg = (int(user_id),) if user_id is not None else ()
 
         notes_out = []
         folders_out = []
@@ -1734,17 +1941,17 @@ def global_search_db(q: str, search_type: str = "all", limit: int = 8) -> dict:
         with _get_connection() as conn:
             if clean_type in {"all", "notes"}:
                 note_rows = conn.execute(
-                    """
+                    f"""
                     SELECT id, title, subject, unit, source_type, exact_html, updated_at
                     FROM notes
-                    WHERE LOWER(title) LIKE ? ESCAPE '\\'
+                    WHERE (LOWER(title) LIKE ? ESCAPE '\\'
                        OR LOWER(subject) LIKE ? ESCAPE '\\'
                        OR LOWER(unit) LIKE ? ESCAPE '\\'
-                       OR LOWER(exact_html) LIKE ? ESCAPE '\\'
+                       OR LOWER(exact_html) LIKE ? ESCAPE '\\'){uid_clause}
                     ORDER BY updated_at DESC, id DESC
                     LIMIT ?
                     """,
-                    (like_pat, like_pat, like_pat, like_pat, safe_limit),
+                    (like_pat, like_pat, like_pat, like_pat) + uid_arg + (safe_limit,),
                 ).fetchall()
 
                 q_lower = clean_q.lower()
@@ -1771,17 +1978,19 @@ def global_search_db(q: str, search_type: str = "all", limit: int = 8) -> dict:
                         "updated_at": str(d.get("updated_at") or ""),
                     })
 
+                f_uid_clause = " AND f.user_id = ?" if user_id is not None else ""
+                n_uid_clause = " AND n.user_id = f.user_id" if user_id is not None else ""
                 folder_rows = conn.execute(
-                    """
+                    f"""
                     SELECT f.id, f.subject, f.unit, f.parent_id,
-                           (SELECT COUNT(*) FROM notes n WHERE LOWER(TRIM(n.subject)) = LOWER(TRIM(f.subject)) AND LOWER(TRIM(n.unit)) = LOWER(TRIM(f.unit))) AS note_count
+                           (SELECT COUNT(*) FROM notes n WHERE LOWER(TRIM(n.subject)) = LOWER(TRIM(f.subject)) AND LOWER(TRIM(n.unit)) = LOWER(TRIM(f.unit)){n_uid_clause}) AS note_count
                     FROM folders f
-                    WHERE LOWER(f.subject) LIKE ? ESCAPE '\\'
-                       OR LOWER(f.unit) LIKE ? ESCAPE '\\'
+                    WHERE (LOWER(f.subject) LIKE ? ESCAPE '\\'
+                       OR LOWER(f.unit) LIKE ? ESCAPE '\\'){f_uid_clause}
                     ORDER BY f.subject ASC, f.unit ASC
                     LIMIT ?
                     """,
-                    (like_pat, like_pat, safe_limit),
+                    (like_pat, like_pat) + uid_arg + (safe_limit,),
                 ).fetchall()
                 for fr in folder_rows:
                     fd = dict(fr)
@@ -1795,17 +2004,17 @@ def global_search_db(q: str, search_type: str = "all", limit: int = 8) -> dict:
 
             if clean_type in {"all", "quizzes"}:
                 quiz_rows = conn.execute(
-                    """
+                    f"""
                     SELECT id, title, scope_type, subject, difficulty, num_questions, time_limit_seconds, created_at
                     FROM quizzes
-                    WHERE LOWER(title) LIKE ? ESCAPE '\\'
+                    WHERE (LOWER(title) LIKE ? ESCAPE '\\'
                        OR LOWER(COALESCE(subject, '')) LIKE ? ESCAPE '\\'
                        OR LOWER(difficulty) LIKE ? ESCAPE '\\'
-                       OR LOWER(questions_json) LIKE ? ESCAPE '\\'
+                       OR LOWER(questions_json) LIKE ? ESCAPE '\\'){uid_clause}
                     ORDER BY created_at DESC, id DESC
                     LIMIT ?
                     """,
-                    (like_pat, like_pat, like_pat, like_pat, safe_limit),
+                    (like_pat, like_pat, like_pat, like_pat) + uid_arg + (safe_limit,),
                 ).fetchall()
                 for qr in quiz_rows:
                     qd = dict(qr)
@@ -1820,17 +2029,17 @@ def global_search_db(q: str, search_type: str = "all", limit: int = 8) -> dict:
 
             if clean_type in {"all", "papers"}:
                 paper_rows = conn.execute(
-                    """
+                    f"""
                     SELECT id, title, subject, source_mode, pattern_summary, total_marks, duration_minutes, created_at
                     FROM sample_papers
-                    WHERE LOWER(title) LIKE ? ESCAPE '\\'
+                    WHERE (LOWER(title) LIKE ? ESCAPE '\\'
                        OR LOWER(COALESCE(subject, '')) LIKE ? ESCAPE '\\'
                        OR LOWER(source_mode) LIKE ? ESCAPE '\\'
-                       OR LOWER(COALESCE(pattern_summary, '')) LIKE ? ESCAPE '\\'
+                       OR LOWER(COALESCE(pattern_summary, '')) LIKE ? ESCAPE '\\'){uid_clause}
                     ORDER BY created_at DESC, id DESC
                     LIMIT ?
                     """,
-                    (like_pat, like_pat, like_pat, like_pat, safe_limit),
+                    (like_pat, like_pat, like_pat, like_pat) + uid_arg + (safe_limit,),
                 ).fetchall()
                 for pr in paper_rows:
                     pd = dict(pr)
@@ -1866,13 +2075,15 @@ def _normalize_question_key(text: str) -> str:
     return cleaned
 
 
-def get_weak_topics_analytics(limit: int = 30) -> dict:
+def get_weak_topics_analytics(limit: int = 30, user_id: int = None) -> dict:
     """Compute per-topic accuracy and active missed questions from the latest outcome per unique question."""
     try:
         safe_limit = max(1, min(int(limit or 30), 100))
+        uid_clause = " AND q.user_id = ?" if user_id is not None else ""
+        uid_params = (int(user_id),) if user_id is not None else ()
         with _get_connection() as conn:
             rows = conn.execute(
-                """
+                f"""
                 SELECT
                     a.id AS attempt_id,
                     a.quiz_id,
@@ -1886,9 +2097,10 @@ def get_weak_topics_analytics(limit: int = 30) -> dict:
                 FROM quiz_attempts a
                 JOIN quizzes q ON q.id = a.quiz_id
                 WHERE LOWER(TRIM(q.title)) NOT LIKE 'weak topics review:%'
-                  AND LOWER(TRIM(q.title)) NOT LIKE 'missed questions retry%'
+                  AND LOWER(TRIM(q.title)) NOT LIKE 'missed questions retry%'{uid_clause}
                 ORDER BY a.submitted_at ASC, a.id ASC
-                """
+                """,
+                uid_params,
             ).fetchall()
 
         if not rows:
@@ -2047,6 +2259,206 @@ def get_weak_topics_analytics(limit: int = 30) -> dict:
             "weak_topics": weak_topics[:safe_limit],
             "missed_questions": missed_questions,
         }
+    except Exception as e:
+        traceback.print_exc()
+        raise e
+
+
+# =========================================================================
+# USER AUTHENTICATION, SESSIONS & OWNERSHIP HELPERS
+# =========================================================================
+
+
+def count_users() -> int:
+    try:
+        with _get_connection() as conn:
+            return int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0])
+    except Exception as e:
+        traceback.print_exc()
+        raise e
+
+
+def get_user_by_email(email: str):
+    try:
+        clean = (email or "").strip().lower()
+        if not clean:
+            return None
+        with _get_connection() as conn:
+            row = conn.execute("SELECT * FROM users WHERE LOWER(email) = ?", (clean,)).fetchone()
+            return dict(row) if row else None
+    except Exception as e:
+        traceback.print_exc()
+        raise e
+
+
+def create_user_and_claim_legacy_if_first(full_name: str, email: str, password_hash: str) -> dict:
+    """Create a new user with an empty isolated workspace (no legacy data inheritance)."""
+    try:
+        clean_name = (full_name or "").strip()
+        clean_email = (email or "").strip().lower()
+        now = _now_iso()
+        with _get_connection() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO users (full_name, email, password_hash, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (clean_name, clean_email, password_hash, now),
+            )
+            new_user_id = int(cursor.lastrowid)
+            conn.commit()
+            return {
+                "id": new_user_id,
+                "full_name": clean_name,
+                "email": clean_email,
+            }
+    except Exception as e:
+        traceback.print_exc()
+        raise e
+
+
+def create_user_session(token_hash: str, user_id: int, expires_at: str) -> None:
+    try:
+        now = _now_iso()
+        with _get_connection() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO user_sessions (token_hash, user_id, created_at, expires_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (token_hash, int(user_id), now, expires_at),
+            )
+            conn.commit()
+    except Exception as e:
+        traceback.print_exc()
+        raise e
+
+
+def get_user_by_session_token_hash(token_hash: str):
+    """Return {id, full_name, email} if session exists and is not expired; else None."""
+    try:
+        if not token_hash:
+            return None
+        with _get_connection() as conn:
+            row = conn.execute(
+                """
+                SELECT u.id, u.full_name, u.email, s.expires_at
+                FROM user_sessions s
+                JOIN users u ON u.id = s.user_id
+                WHERE s.token_hash = ?
+                """,
+                (token_hash,),
+            ).fetchone()
+            if not row:
+                return None
+
+            raw_exp = str(row["expires_at"] or "").strip()
+            is_expired = False
+            try:
+                exp_dt = datetime.fromisoformat(raw_exp.replace("Z", "+00:00"))
+                if exp_dt.tzinfo is None:
+                    exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+                is_expired = exp_dt <= datetime.now(timezone.utc)
+            except Exception:
+                is_expired = raw_exp <= _now_iso()
+
+            if is_expired:
+                conn.execute("DELETE FROM user_sessions WHERE token_hash = ?", (token_hash,))
+                conn.commit()
+                return None
+            return {
+                "id": int(row["id"]),
+                "full_name": str(row["full_name"]),
+                "email": str(row["email"]),
+            }
+    except Exception as e:
+        traceback.print_exc()
+        return None
+
+
+def delete_user_session(token_hash: str) -> None:
+    try:
+        if not token_hash:
+            return
+        with _get_connection() as conn:
+            conn.execute("DELETE FROM user_sessions WHERE token_hash = ?", (token_hash,))
+            conn.commit()
+    except Exception as e:
+        traceback.print_exc()
+        raise e
+
+
+def verify_flashcard_owner(card_id: int, user_id: int) -> bool:
+    try:
+        with _get_connection() as conn:
+            row = conn.execute(
+                """
+                SELECT 1
+                FROM flashcards f
+                JOIN notes n ON n.id = f.note_id
+                WHERE f.id = ? AND n.user_id = ?
+                """,
+                (int(card_id), int(user_id)),
+            ).fetchone()
+            return row is not None
+    except Exception:
+        return False
+
+
+def verify_recall_qa_owner(qa_id: int, user_id: int) -> bool:
+    try:
+        with _get_connection() as conn:
+            row = conn.execute(
+                """
+                SELECT 1
+                FROM recall_questions r
+                JOIN notes n ON n.id = r.note_id
+                WHERE r.id = ? AND n.user_id = ?
+                """,
+                (int(qa_id), int(user_id)),
+            ).fetchone()
+            return row is not None
+    except Exception:
+        return False
+
+
+def get_user_by_id(user_id: int):
+    try:
+        with _get_connection() as conn:
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
+            return dict(row) if row else None
+    except Exception as e:
+        traceback.print_exc()
+        raise e
+
+
+def update_user_full_name(user_id: int, full_name: str):
+    try:
+        clean_name = (full_name or "").strip()
+        with _get_connection() as conn:
+            cursor = conn.execute(
+                "UPDATE users SET full_name = ? WHERE id = ?",
+                (clean_name, int(user_id)),
+            )
+            conn.commit()
+            if cursor.rowcount == 0:
+                return None
+            row = conn.execute("SELECT id, full_name, email FROM users WHERE id = ?", (int(user_id),)).fetchone()
+            return dict(row) if row else None
+    except Exception as e:
+        traceback.print_exc()
+        raise e
+
+
+def update_user_password_hash(user_id: int, password_hash: str) -> bool:
+    try:
+        with _get_connection() as conn:
+            cursor = conn.execute(
+                "UPDATE users SET password_hash = ? WHERE id = ?",
+                (password_hash, int(user_id)),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
     except Exception as e:
         traceback.print_exc()
         raise e

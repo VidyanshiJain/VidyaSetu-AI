@@ -4,14 +4,106 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>VidyaSetu-AI - Smart Exam Prep</title>
+  <link rel="icon" type="image/png" href="/assets/favicon.png" />
+  <script>
+    try {
+      var t = localStorage.getItem("vidyasetu_theme");
+      if (t === "dark" || t === "light") {
+        document.documentElement.setAttribute("data-theme", t);
+      }
+    } catch (e) {}
+  </script>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous" />
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-  <div class="app-shell">
+  <!-- HOME PAGE VIEW -->
+  <div id="homePageView" class="home-page-view hidden">
+    <div class="home-bg-watermark" aria-hidden="true"></div>
+    <nav class="home-navbar">
+      <div class="home-brand" aria-label="VidyaSetu-AI">
+        <img src="/assets/logo-mark.png" alt="VidyaSetu-AI" class="brand-logo brand-logo-home brand-logo-light" />
+        <img src="/assets/logo-mark-dark.png" alt="VidyaSetu-AI" class="brand-logo brand-logo-home brand-logo-dark" />
+        <span class="home-brand-text">VidyaSetu-AI</span>
+      </div>
+      <div class="home-nav-actions">
+        <button type="button" id="homeThemeToggleBtn" class="btn-small-ghost home-theme-toggle-btn" title="Toggle Theme">🌙 Dark</button>
+        <div id="homeNavGuestActions" class="home-nav-group">
+          <button type="button" id="homeLoginBtn" class="btn-rev-secondary">Log In</button>
+          <button type="button" id="homeGetStartedBtn" class="btn-rev-primary">Get Started</button>
+        </div>
+        <div id="homeNavAuthActions" class="home-nav-group hidden">
+          <span id="homeUserPill" class="user-account-pill"></span>
+          <button type="button" id="homeOpenWorkspaceBtn" class="btn-rev-primary">Open Workspace</button>
+          <button type="button" id="homeLogoutBtn" class="btn-rev-secondary">Log Out</button>
+        </div>
+      </div>
+    </nav>
+
+    <main class="home-main">
+      <section class="home-hero">
+        <h1>Turn Lectures, PDFs &amp; Videos into Exam-Ready Mastery</h1>
+        <p class="home-hero-subtitle">
+          Extract exact-word notes with uncropped diagrams, organize your syllabus, and practice with grounded flashcards, timed MCQ quizzes, and exam-style sample papers.
+        </p>
+        <div class="home-hero-ctas">
+          <button type="button" id="heroPrimaryBtn" class="btn-rev-primary home-cta-lg">Get Started Free</button>
+          <button type="button" id="heroSecondaryBtn" class="btn-rev-secondary home-cta-lg">Log In</button>
+        </div>
+      </section>
+
+      <section class="home-features-grid" aria-label="Core Features">
+        <div class="home-feature-card">
+          <h3>Exact-Word Multimodal Extraction</h3>
+          <p>Convert PDFs, Word docs, slides, images, and YouTube lectures into structured study notes with inline diagrams.</p>
+        </div>
+        <div class="home-feature-card">
+          <h3>Organized Study Explorer</h3>
+          <p>Group notes by subject and unit in a collapsible Explorer tree, with instant Ctrl+K Global Search across everything.</p>
+        </div>
+        <div class="home-feature-card">
+          <h3>Active Revision Toolkit</h3>
+          <p>Generate grounded summaries, interactive mindmaps, flashcards, quick cheat sheets, and recall Q&amp;A from any saved note.</p>
+        </div>
+        <div class="home-feature-card">
+          <h3>Timed MCQ Practice Quizzes</h3>
+          <p>Build custom timed quizzes from one or more saved notes with server-side grading and detailed answer explanations.</p>
+        </div>
+        <div class="home-feature-card">
+          <h3>Weak Topics Review</h3>
+          <p>Track deduplicated missed questions across attempts and review full explanations without inflating your quiz history.</p>
+        </div>
+        <div class="home-feature-card">
+          <h3>Exam-Style Sample Papers</h3>
+          <p>Generate question papers from PYQs or your notes with mark-weighted inline Answer Keys and clean A4 print export.</p>
+        </div>
+      </section>
+
+      <section class="home-workflow-strip" aria-label="Workflow">
+        <div class="home-workflow-step"><span>1</span> Upload or Paste</div>
+        <div class="home-workflow-arrow">→</div>
+        <div class="home-workflow-step"><span>2</span> Extract &amp; Organize</div>
+        <div class="home-workflow-arrow">→</div>
+        <div class="home-workflow-step"><span>3</span> Revise &amp; Test</div>
+      </section>
+    </main>
+
+    <footer class="home-footer">
+      <span>VidyaSetu-AI • Personal Study &amp; Exam Preparation Workspace</span>
+    </footer>
+  </div>
+
+  <div id="appShell" class="app-shell hidden">
     <!-- LEFT SIDEBAR -->
     <aside id="sidebar" class="sidebar">
       <div class="sidebar-header">
-        <div class="sidebar-brand">VidyaSetu-AI</div>
+        <div id="sidebarBrandHomeBtn" class="sidebar-brand sidebar-brand-link" role="button" tabindex="0" title="Back to Home Page" aria-label="VidyaSetu-AI Home">
+          <img src="/assets/logo-mark.png" alt="VidyaSetu-AI" class="brand-logo brand-logo-sidebar brand-logo-light" />
+          <img src="/assets/logo-mark-dark.png" alt="VidyaSetu-AI" class="brand-logo brand-logo-sidebar brand-logo-dark" />
+          <span class="sidebar-brand-text">VidyaSetu-AI</span>
+        </div>
         <button type="button" id="newNoteBtn" class="btn-new-note">+ New Note</button>
       </div>
 
@@ -26,22 +118,19 @@
         <kbd class="global-search-kbd">Ctrl K</kbd>
       </button>
 
-      <div class="sidebar-search">
-        <input
-          type="text"
-          id="searchNotesInput"
-          placeholder="Search notes..."
-          aria-label="Search saved notes"
-        />
-      </div>
-
       <div class="sidebar-section sidebar-notes-section">
         <div class="sidebar-section-header">
           <span>Explorer <span id="notesCountBadge" class="notes-count-badge">0</span></span>
-          <div style="display:flex;gap:4px;">
-            <button type="button" id="sidebarQuizBtn" class="btn-small-ghost" title="Open Quiz Center">📝 Quiz</button>
-            <button type="button" id="toggleFolderFormBtn" class="btn-small-ghost">+ New Folder</button>
-          </div>
+          <button type="button" id="toggleFolderFormBtn" class="btn-small-ghost">+ New Folder</button>
+        </div>
+
+        <div class="sidebar-search">
+          <input
+            type="text"
+            id="searchNotesInput"
+            placeholder="Search notes..."
+            aria-label="Search saved notes"
+          />
         </div>
 
         <div id="newFolderForm" class="new-folder-form hidden">
@@ -101,6 +190,26 @@
           </div>
         </div>
       </div>
+
+      <div class="sidebar-footer">
+        <div class="sidebar-user-row">
+          <span id="sidebarUserInitials" class="sidebar-user-avatar">U</span>
+          <div class="sidebar-user-meta">
+            <div id="sidebarUserName" class="sidebar-user-name">Student</div>
+            <div id="sidebarUserEmail" class="sidebar-user-email"></div>
+          </div>
+        </div>
+        <div class="sidebar-footer-actions">
+          <button type="button" id="sidebarSettingsBtn" class="sidebar-footer-btn" title="Settings">
+            <span class="sidebar-footer-icon">⚙️</span>
+            <span>Settings</span>
+          </button>
+          <button type="button" id="sidebarLogoutBtn" class="sidebar-footer-btn sidebar-logout-btn" title="Log Out">
+            <span class="sidebar-footer-icon">↪</span>
+            <span>Log Out</span>
+          </button>
+        </div>
+      </div>
     </aside>
 
     <!-- MAIN WORKSPACE -->
@@ -110,8 +219,10 @@
           <button type="button" id="sidebarToggleBtn" class="sidebar-toggle-btn" title="Toggle Sidebar">
             ☰ Library
           </button>
-          <div class="header">
-            <h1>VidyaSetu-AI</h1>
+          <div class="header workspace-brand-stack">
+            <img src="/assets/logo-mark.png" alt="VidyaSetu-AI" class="brand-logo brand-logo-workspace brand-logo-light" />
+            <img src="/assets/logo-mark-dark.png" alt="VidyaSetu-AI" class="brand-logo brand-logo-workspace brand-logo-dark" />
+            <h1 id="workspaceBrandHomeBtn" class="workspace-brand-link" title="View Home Page">VidyaSetu-AI</h1>
             <p class="tagline">Multimodal Study Assistant • Extract, Visualize & Revise</p>
           </div>
         </div>
@@ -297,7 +408,6 @@
           </button>
           <button type="button" class="revision-tab-pill" data-rev-scope="extractor" data-rev-tab="cheatsheet">📋 Cheat Sheet</button>
           <button type="button" class="revision-tab-pill" data-rev-scope="extractor" data-rev-tab="recall">🎯 Recall Q&A</button>
-          <button type="button" class="revision-tab-pill" data-rev-scope="extractor" data-rev-tab="quiz">📝 Quiz</button>
         </div>
 
         <div id="extractorRevisionPanel" class="revision-panel hidden"></div>
@@ -347,6 +457,7 @@
               <p>Upload a file or paste a YouTube link, then click "Generate Notes".</p>
             </div>
           </div>
+          <div id="extractorIncompleteFooter" class="incomplete-footer-card hidden" contenteditable="false" role="status"></div>
         </div>
         </div><!-- /#extractorNotesContentPanel -->
         </div><!-- /#extractorView -->
@@ -418,7 +529,6 @@
             </button>
             <button type="button" class="revision-tab-pill" data-rev-scope="saved" data-rev-tab="cheatsheet">📋 Cheat Sheet</button>
             <button type="button" class="revision-tab-pill" data-rev-scope="saved" data-rev-tab="recall">🎯 Recall Q&A</button>
-            <button type="button" class="revision-tab-pill" data-rev-scope="saved" data-rev-tab="quiz">📝 Quiz</button>
           </div>
 
           <div id="savedRevisionPanel" class="revision-panel hidden"></div>
@@ -427,6 +537,7 @@
           <div class="output-wrapper">
             <div id="savedVisualSlot" class="visual-slot hidden" contenteditable="false"></div>
             <div id="savedNotesDisplay" class="notes-content-box" contenteditable="true"></div>
+            <div id="savedIncompleteFooter" class="incomplete-footer-card hidden" contenteditable="false" role="status"></div>
           </div>
           </div><!-- /#savedNotesContentPanel -->
         </div><!-- /#savedNoteView -->
@@ -490,6 +601,104 @@
       </div>
       <div id="globalSearchResults" class="cmd-palette-results">
         <div class="cmd-palette-empty">Search notes, folders, quizzes, and sample papers...</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: REGISTER / LOGIN -->
+  <div id="authModal" class="vs-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="authModalTitle">
+    <div class="vs-modal-card auth-modal-card">
+      <div class="auth-modal-header">
+        <div class="auth-modal-title-wrap">
+          <img src="/assets/logo.png" alt="VidyaSetu-AI" class="brand-logo brand-logo-modal brand-logo-light" />
+          <img src="/assets/logo-dark.png" alt="VidyaSetu-AI" class="brand-logo brand-logo-modal brand-logo-dark" />
+          <h3 id="authModalTitle" class="vs-modal-title">Log In to VidyaSetu-AI</h3>
+        </div>
+        <button type="button" id="closeAuthModalBtn" class="btn-empty-dismiss" title="Close">✕</button>
+      </div>
+      <div class="auth-tabs" role="tablist">
+        <button type="button" id="authTabLogin" class="auth-tab-btn active" role="tab">Log In</button>
+        <button type="button" id="authTabRegister" class="auth-tab-btn" role="tab">Create Account</button>
+      </div>
+      <form id="authForm" class="auth-form" novalidate>
+        <div id="authFullNameGroup" class="auth-field hidden">
+          <label for="authFullNameInput">Full Name</label>
+          <input type="text" id="authFullNameInput" placeholder="Enter your full name" autocomplete="name" />
+        </div>
+        <div class="auth-field">
+          <label for="authEmailInput">Email</label>
+          <input type="email" id="authEmailInput" placeholder="you@example.com" autocomplete="email" required />
+        </div>
+        <div class="auth-field">
+          <label for="authPasswordInput">Password</label>
+          <div class="auth-password-wrap">
+            <input type="password" id="authPasswordInput" placeholder="At least 6 characters" autocomplete="current-password" required />
+            <button type="button" id="authTogglePasswordBtn" class="auth-pw-toggle" title="Show or hide password">Show</button>
+          </div>
+        </div>
+        <div id="authConfirmPasswordGroup" class="auth-field hidden">
+          <label for="authConfirmPasswordInput">Confirm Password</label>
+          <input type="password" id="authConfirmPasswordInput" placeholder="Re-enter password" autocomplete="new-password" />
+        </div>
+        <div id="authErrorBox" class="auth-error-box hidden" role="alert"></div>
+        <button type="button" id="authSubmitBtn" class="btn-rev-primary auth-submit-btn">Log In</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: SETTINGS -->
+  <div id="settingsModal" class="vs-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+    <div class="vs-modal-card settings-modal-card">
+      <div class="auth-modal-header">
+        <h3 id="settingsModalTitle" class="vs-modal-title">Settings</h3>
+        <button type="button" id="closeSettingsModalBtn" class="btn-empty-dismiss" title="Close">✕</button>
+      </div>
+
+      <div class="settings-section">
+        <h4 class="settings-section-title">Appearance</h4>
+        <div class="settings-theme-row">
+          <span class="settings-label">Theme</span>
+          <div class="settings-theme-toggle" role="group" aria-label="Theme">
+            <button type="button" id="themeLightBtn" class="settings-theme-btn">☀ Light</button>
+            <button type="button" id="themeDarkBtn" class="settings-theme-btn">🌙 Dark</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-section">
+        <h4 class="settings-section-title">Profile</h4>
+        <div class="settings-field">
+          <label for="settingsFullNameInput" class="settings-label">Full Name</label>
+          <input type="text" id="settingsFullNameInput" class="vs-input" maxlength="80" autocomplete="name" />
+        </div>
+        <div class="settings-field">
+          <label for="settingsEmailInput" class="settings-label">Email</label>
+          <input type="email" id="settingsEmailInput" class="vs-input" readonly disabled />
+        </div>
+        <div id="settingsProfileMsg" class="settings-msg hidden"></div>
+        <div class="settings-actions">
+          <button type="button" id="settingsSaveProfileBtn" class="btn-primary-sm">Save Profile</button>
+        </div>
+      </div>
+
+      <div class="settings-section">
+        <h4 class="settings-section-title">Security</h4>
+        <div class="settings-field">
+          <label for="settingsCurrPwInput" class="settings-label">Current Password</label>
+          <input type="password" id="settingsCurrPwInput" class="vs-input" autocomplete="current-password" />
+        </div>
+        <div class="settings-field">
+          <label for="settingsNewPwInput" class="settings-label">New Password</label>
+          <input type="password" id="settingsNewPwInput" class="vs-input" autocomplete="new-password" placeholder="At least 6 characters" />
+        </div>
+        <div class="settings-field">
+          <label for="settingsConfirmPwInput" class="settings-label">Confirm New Password</label>
+          <input type="password" id="settingsConfirmPwInput" class="vs-input" autocomplete="new-password" />
+        </div>
+        <div id="settingsPwMsg" class="settings-msg hidden"></div>
+        <div class="settings-actions">
+          <button type="button" id="settingsUpdatePwBtn" class="btn-primary-sm">Update Password</button>
+        </div>
       </div>
     </div>
   </div>

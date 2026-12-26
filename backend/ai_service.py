@@ -387,9 +387,14 @@ def _extract_digital_page_html(doc, page, page_num: int) -> tuple[str, int]:
         except Exception as dict_err:
             print(f"get_text dict error on page {page_num}: {dict_err}", flush=True)
 
-        # 3) Real Embedded Images & Logos (lowering threshold to 45x45pt / 50x50px for cover logos)
+        # 3) Real Embedded Images & Logos (composite render for landscape slides / large overlays)
         try:
             seen_xrefs = set()
+            page_w = float(page.rect.width or 1.0)
+            page_h = float(page.rect.height or 1.0)
+            is_landscape_page = page_w > page_h
+            emitted_composite_slide = False
+
             for img_info in page.get_image_info(xrefs=True):
                 try:
                     xref = img_info.get("xref", 0)
@@ -403,32 +408,57 @@ def _extract_digital_page_html(doc, page, page_num: int) -> tuple[str, int]:
 
                     seen_xrefs.add(xref)
                     data_url = None
+                    is_wide_or_tall = (bw >= page_w * 0.50) or (bh >= page_h * 0.50)
 
-                    # 1) Try direct doc.extract_image(xref)
-                    try:
-                        extracted = doc.extract_image(xref)
-                        if extracted and extracted.get("image"):
-                            pw = int(extracted.get("width", 0))
-                            ph = int(extracted.get("height", 0))
-                            if pw < 50 or ph < 50:
-                                continue
-                            ext = str(extracted.get("ext", "png")).lower()
-                            has_smask = bool(extracted.get("smask", 0))
-                            if ext in ("png", "jpg", "jpeg", "webp", "gif") and not has_smask:
-                                mime = "image/jpeg" if ext in ("jpg", "jpeg") else f"image/{ext}"
-                                b64 = base64.b64encode(extracted["image"]).decode("utf-8")
-                                data_url = f"data:{mime};base64,{b64}"
-                    except Exception as ext_err:
-                        print(f"extract_image({xref}) fallback to clip on page {page_num}: {ext_err}", flush=True)
+                    # For landscape slides or large >=50% image layers, render the composite PDF page
+                    # so overlaid slide text/shapes are never stripped or horizontally sliced
+                    if is_landscape_page and is_wide_or_tall:
+                        if emitted_composite_slide:
+                            continue
+                        emitted_composite_slide = True
+                        try:
+                            pix = page.get_pixmap(dpi=150, alpha=False)
+                            png_bytes = pix.tobytes("png")
+                            pix = None
+                            b64 = base64.b64encode(png_bytes).decode("utf-8")
+                            data_url = f"data:image/png;base64,{b64}"
+                            fig_html = build_inline_diagram_html(data_url, f"Figure (Page {page_num})")
+                            elements.append((0.0, fig_html))
+                            img_count += 1
+                            continue
+                        except Exception as comp_err:
+                            print(f"Composite slide render failed on page {page_num}: {comp_err}", flush=True)
 
-                    # 2) Fallback: clip-render exact bbox to PNG if extract_image failed or had smask/unsupported format
+                    # 1) Try direct doc.extract_image(xref) for small/sub-page portrait images
+                    if not is_wide_or_tall:
+                        try:
+                            extracted = doc.extract_image(xref)
+                            if extracted and extracted.get("image"):
+                                pw = int(extracted.get("width", 0))
+                                ph = int(extracted.get("height", 0))
+                                if pw < 50 or ph < 50:
+                                    continue
+                                ext = str(extracted.get("ext", "png")).lower()
+                                has_smask = bool(extracted.get("smask", 0))
+                                if ext in ("png", "jpg", "jpeg", "webp", "gif") and not has_smask:
+                                    mime = "image/jpeg" if ext in ("jpg", "jpeg") else f"image/{ext}"
+                                    b64 = base64.b64encode(extracted["image"]).decode("utf-8")
+                                    data_url = f"data:{mime};base64,{b64}"
+                        except Exception as ext_err:
+                            print(f"extract_image({xref}) fallback to clip on page {page_num}: {ext_err}", flush=True)
+
+                    # 2) Fallback: clip-render exact bbox (full width if >=50% wide)
                     if not data_url:
                         try:
-                            clip_rect = fitz.Rect(bbox) & page.rect
+                            if bw >= page_w * 0.50:
+                                clip_rect = fitz.Rect(0.0, max(0.0, float(bbox[1])), page_w, min(page_h, float(bbox[3])))
+                            else:
+                                clip_rect = fitz.Rect(bbox) & page.rect
                             if clip_rect.width >= 45 and clip_rect.height >= 45:
                                 pix = page.get_pixmap(clip=clip_rect, dpi=150, alpha=False)
                                 if pix.width >= 50 and pix.height >= 50:
                                     png_bytes = pix.tobytes("png")
+                                    pix = None
                                     b64 = base64.b64encode(png_bytes).decode("utf-8")
                                     data_url = f"data:image/png;base64,{b64}"
                         except Exception as clip_err:
@@ -520,14 +550,22 @@ def extract_pdf_page_range(
                                 "mime_type": None,
                             })
                         else:
-                            png_bytes = page.get_pixmap(dpi=150, alpha=False).tobytes("png")
+                            from backend.media_service import render_pdf_page_adaptive
+                            img_bytes, img_mime, img_w, img_h = render_pdf_page_adaptive(
+                                page,
+                                dpi=200,
+                                max_edge_px=2048,
+                                jpeg_quality=92,
+                            )
                             items.append({
                                 "kind": "image",
                                 "page_num": page_num,
                                 "html": "",
                                 "image_count": 0,
-                                "bytes": png_bytes,
-                                "mime_type": "image/png",
+                                "bytes": img_bytes,
+                                "mime_type": img_mime,
+                                "width": img_w,
+                                "height": img_h,
                             })
                 except ValueError:
                     raise
@@ -686,11 +724,179 @@ def _prepare_mindmap_inputs(
 
 
 # ================= CALL 1: FAST TEXT NOTES + BOUNDING BOX DETECTION =================
+DENSE_PAGE_TIMEOUT_MS = 55_000  # 55s per attempt for dense PDF/image pages
+DENSE_PAGE_MAX_WALL_SECONDS = 120.0  # 120s total cap across fallback attempts per page/batch
+
+
+def _get_image_dims_safe(img_bytes: bytes) -> tuple[int, int]:
+    try:
+        with Image.open(io.BytesIO(img_bytes)) as im:
+            return im.size
+    except Exception:
+        return (0, 0)
+
+
+def _call_extract_with_adaptive_retry(
+    batch_files: list,
+    prompt: str,
+    models_to_try: list,
+    task_label: str,
+    page_label: str,
+    cancel_check=None,
+) -> tuple[str, list]:
+    """
+    Call Gemini for exact-word PDF/image extraction with:
+    - 55s per-attempt timeout, thinking_budget=0 (safely skipped if model rejects), temperature=0.05
+    - Max 1 compact-image retry on timeout/504/503/429, then fast model fallback
+    - Total wall-clock cap of 120s per page/batch
+    Returns (response_text, final_batch_files_used).
+    """
+    if client is None:
+        raise RuntimeError("Gemini client is not ready. Please check GEMINI_API_KEY in your .env file.")
+
+    from backend.media_service import make_compact_retry_image
+
+    wall_start = time.time()
+    current_files = list(batch_files)
+    compact_applied = False
+    last_error = None
+
+    def _ensure_compact():
+        nonlocal current_files, compact_applied
+        if compact_applied:
+            return
+        compact_list = []
+        for b, m in current_files:
+            cb, cm, _, _ = make_compact_retry_image(b, max_edge_px=1550, jpeg_quality=82)
+            compact_list.append((cb, cm))
+        current_files = compact_list
+        compact_applied = True
+
+    for model_idx, model_name in enumerate(models_to_try, start=1):
+        use_thinking = True
+        use_json_mime = True
+        compact_retried_this_model = False
+
+        for attempt in range(1, 3):
+            if callable(cancel_check) and cancel_check():
+                raise RuntimeError("Extraction cancelled by user.")
+            if (time.time() - wall_start) >= DENSE_PAGE_MAX_WALL_SECONDS:
+                raise TimeoutError(f"{page_label} exceeded {int(DENSE_PAGE_MAX_WALL_SECONDS)}s total limit.")
+
+            w, h = _get_image_dims_safe(current_files[0][0]) if current_files else (0, 0)
+            kb = round(sum(len(b) for b, _ in current_files) / 1024.0, 1)
+            parts = _build_file_parts(current_files, prompt)
+            start = time.time()
+            try:
+                config_kwargs = {
+                    "temperature": 0.05,
+                    "max_output_tokens": 4096,
+                    "http_options": types.HttpOptions(
+                        timeout=DENSE_PAGE_TIMEOUT_MS,
+                        retry_options=types.HttpRetryOptions(attempts=1),
+                    ),
+                }
+                if use_thinking:
+                    config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+                if use_json_mime:
+                    config_kwargs["response_mime_type"] = "application/json"
+
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=parts,
+                    config=types.GenerateContentConfig(**config_kwargs),
+                )
+                elapsed = round(time.time() - start, 2)
+                print(
+                    f"[extract] page={page_label} model={model_name} attempt={attempt} "
+                    f"size={w}x{h} ({kb}KB) timeout=55s status=ok elapsed={elapsed}s",
+                    flush=True,
+                )
+                return (response.text or ""), current_files
+            except Exception as e:
+                elapsed = round(time.time() - start, 2)
+                err_str = str(e).upper()
+                last_error = e
+                print(
+                    f"[extract] page={page_label} model={model_name} attempt={attempt} "
+                    f"size={w}x{h} ({kb}KB) timeout=55s status=err elapsed={elapsed}s",
+                    flush=True,
+                )
+
+                is_bad_request = ("400" in err_str) or ("INVALID_ARGUMENT" in err_str)
+                is_auth_err = ("401" in err_str) or ("403" in err_str) or ("PERMISSION_DENIED" in err_str)
+                is_timeout = (
+                    ("TIMEOUT" in err_str)
+                    or ("TIMED OUT" in err_str)
+                    or ("DEADLINE_EXCEEDED" in err_str)
+                    or ("504" in err_str)
+                )
+                is_transient = (
+                    is_timeout
+                    or ("429" in err_str)
+                    or ("RESOURCE_EXHAUSTED" in err_str)
+                    or ("503" in err_str)
+                    or ("UNAVAILABLE" in err_str)
+                )
+
+                if is_auth_err:
+                    raise e
+                if is_bad_request:
+                    if use_thinking:
+                        use_thinking = False
+                        continue
+                    if use_json_mime:
+                        use_json_mime = False
+                        continue
+                    break
+
+                if is_transient and not compact_retried_this_model:
+                    compact_retried_this_model = True
+                    _ensure_compact()
+                    if (time.time() - wall_start) + 1.5 < DENSE_PAGE_MAX_WALL_SECONDS:
+                        if callable(cancel_check) and cancel_check():
+                            raise RuntimeError("Extraction cancelled by user.")
+                        time.sleep(1.5)
+                        continue
+                break
+
+    raise last_error if last_error else RuntimeError(f"[{task_label}] All AI models failed.")
+
+
+_MATRIX_CAPTION_RE = re.compile(r"\b(matrix|matrices|determinant)\b", re.IGNORECASE)
+_GENUINE_FIGURE_KEYWORDS = (
+    "diagram",
+    "graph",
+    "plot",
+    "chart",
+    "flowchart",
+    "figure",
+    "architecture",
+    "tree",
+    "circuit",
+)
+
+
+def is_false_positive_figure_caption(caption: str) -> bool:
+    """Narrow matrix-only guard: skip only standalone matrix/determinant captions without diagram keywords."""
+    try:
+        clean = re.sub(r"^\(page\s*\d+\)\s*", "", str(caption or "").strip().lower())
+        if not clean:
+            return False
+        if any(kw in clean for kw in _GENUINE_FIGURE_KEYWORDS):
+            return False
+        return bool(_MATRIX_CAPTION_RE.search(clean))
+    except Exception:
+        return False
+
+
 def extract_text_notes(
     files_data: list,
     mode: str = "exact",
     start_page: int = 1,
     end_page: int = 0,
+    cancel_check=None,
+    failed_pages_out: list = None,
 ) -> dict:
     try:
         if mode == "exact":
@@ -719,6 +925,7 @@ def extract_text_notes(
                 "into clean HTML (<h1>, <h2>, <p>, <ul>, <li>, <strong>).\n"
                 "ALSO detect any visual diagrams, sketches, graphs, circuits, cycles, or flowcharts on the uploaded image(s) "
                 "(do NOT include plain text paragraphs or standalone equations as diagrams).\n"
+                "Transcribe mathematical matrices and determinants directly as text/LaTeX instead of marking them as figures.\n"
                 "CRITICAL INLINE PLACEMENT RULE: Whenever a diagram appears in the notes/PDF, assign it an integer \"id\" "
                 "(0, 1, 2... matching its index in this batch's diagrams array) and insert the exact placeholder token "
                 "[[DIAGRAM_0]], [[DIAGRAM_1]], etc. directly inside content_html at the exact position between paragraphs/headings "
@@ -743,6 +950,9 @@ def extract_text_notes(
             )
 
             for group in groups:
+                if callable(cancel_check) and cancel_check():
+                    raise RuntimeError("Extraction cancelled by user.")
+
                 p_start = group[0]["page_num"]
                 p_end = group[-1]["page_num"]
                 page_label = f"Page {p_start}" if p_start == p_end else f"Pages {p_start}–{p_end}"
@@ -755,14 +965,13 @@ def extract_text_notes(
                         total_diagrams_count += int(group[0].get("image_count", 0))
                     else:
                         batch_files = [(it["bytes"], it["mime_type"]) for it in group]
-                        parts = _build_file_parts(batch_files, vision_prompt)
-                        raw_text = _call_model_with_fallback(
-                            parts=parts,
+                        raw_text, used_files = _call_extract_with_adaptive_retry(
+                            batch_files=batch_files,
+                            prompt=vision_prompt,
                             models_to_try=["gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-3.5-flash-lite"],
-                            thinking_budget=0,
-                            max_output_tokens=4096,
                             task_label=f"TEXT_EXACT_BBOX_{p_start}_{p_end}",
-                            expect_json=True,
+                            page_label=page_label,
+                            cancel_check=cancel_check,
                         )
                         parsed = _parse_json_safely(raw_text)
                         if not isinstance(parsed, dict) or "content_html" not in parsed:
@@ -784,14 +993,23 @@ def extract_text_notes(
                                     continue
                                 actual_page_num = group[local_idx]["page_num"]
                                 raw_caption = str(diag.get("caption") or "Extracted Diagram").strip()
+                                diag_id = diag.get("id")
+                                if diag_id is None:
+                                    diag_id = fallback_idx
+                                if is_false_positive_figure_caption(raw_caption):
+                                    print(f"[figure-filter] Skipped false-positive figure '{raw_caption}' on {page_label}", flush=True)
+                                    batch_html = re.sub(
+                                        rf"\[\[\s*DIAGRAM_{re.escape(str(diag_id))}\s*\]\]",
+                                        "",
+                                        batch_html,
+                                        flags=re.IGNORECASE,
+                                    )
+                                    continue
                                 caption = (
                                     f"(Page {actual_page_num}) {raw_caption}"
                                     if show_page_headers
                                     else raw_caption
                                 )
-                                diag_id = diag.get("id")
-                                if diag_id is None:
-                                    diag_id = fallback_idx
                                 batch_diagram_meta.append({
                                     "id": diag_id,
                                     "image_index": local_idx,
@@ -799,12 +1017,16 @@ def extract_text_notes(
                                     "caption": caption,
                                 })
 
-                        batch_cropped = crop_and_clean_diagrams(batch_files, batch_diagram_meta)
+                        batch_cropped = crop_and_clean_diagrams(used_files, batch_diagram_meta)
                         total_diagrams_count += len(batch_cropped)
                         batch_html = inject_diagrams_inline(batch_html, batch_cropped, batch_diagram_meta)
                         html_chunks.append(batch_html)
                 except Exception as batch_err:
+                    if "cancelled" in str(batch_err).lower():
+                        raise
                     print(f"Batch {page_label} failed: {batch_err}", flush=True)
+                    if isinstance(failed_pages_out, list):
+                        failed_pages_out.append({"page_label": page_label, "error": str(batch_err)})
                     html_chunks.append(
                         f'<div class="error-state" style="text-align:left;padding:12px 16px;background:#fef2f2;border:1px solid #fecaca;border-radius:10px;margin:10px 0;">'
                         f"<strong>{page_label} Error:</strong> {str(batch_err)}</div>"
@@ -868,32 +1090,60 @@ def crop_and_clean_diagrams(files_data: list, diagrams_meta: list) -> list:
                     # PDF ya non-image file ko cleanly skip karein
                     continue
 
+                caption_str = str(item.get("caption") or "Extracted Diagram")
+                if is_false_positive_figure_caption(caption_str):
+                    continue
+
                 box_2d = item.get("box_2d")
                 if not isinstance(box_2d, (list, tuple)) or len(box_2d) != 4:
                     continue
 
                 ymin, xmin, ymax, xmax = [float(v) for v in box_2d]
+                if ymin > ymax:
+                    ymin, ymax = ymax, ymin
+                if xmin > xmax:
+                    xmin, xmax = xmax, xmin
 
                 with Image.open(io.BytesIO(file_bytes)) as img:
                     img = ImageOps.exif_transpose(img)
                     img_w, img_h = img.size
 
-                    top = int((ymin / 1000.0) * img_h)
-                    left = int((xmin / 1000.0) * img_w)
-                    bottom = int((ymax / 1000.0) * img_h)
-                    right = int((xmax / 1000.0) * img_w)
+                    span_y = ymax - ymin
+                    span_x = xmax - xmin
+                    is_landscape = img_w > img_h
 
-                    # ~2.5% padding on all 4 sides, clamped safely within image bounds
-                    pad_x = int(img_w * 0.025)
-                    pad_y = int(img_h * 0.025)
+                    # For landscape pages / slides or wide/tall figures (>= 50% of page),
+                    # never horizontally slice — save full rendered page or preserve full width
+                    if is_landscape or span_x >= 500.0 or span_y >= 500.0:
+                        if is_landscape or (span_x >= 500.0 and span_y >= 500.0):
+                            left, top, right, bottom = 0, 0, img_w, img_h
+                        else:
+                            # Portrait page with wide horizontal diagram: keep full horizontal width + 7% vertical pad
+                            left, right = 0, img_w
+                            pad_y = int(img_h * 0.07)
+                            top = max(0, int((ymin / 1000.0) * img_h) - pad_y)
+                            bottom = min(img_h, int((ymax / 1000.0) * img_h) + pad_y)
+                    else:
+                        top = int((ymin / 1000.0) * img_h)
+                        left = int((xmin / 1000.0) * img_w)
+                        bottom = int((ymax / 1000.0) * img_h)
+                        right = int((xmax / 1000.0) * img_w)
 
-                    left = max(0, left - pad_x)
-                    top = max(0, top - pad_y)
-                    right = min(img_w, right + pad_x)
-                    bottom = min(img_h, bottom + pad_y)
+                        # 7% clamped padding on all 4 sides for sub-page portrait diagrams
+                        pad_x = int(img_w * 0.07)
+                        pad_y = int(img_h * 0.07)
+
+                        left = max(0, left - pad_x)
+                        top = max(0, top - pad_y)
+                        right = min(img_w, right + pad_x)
+                        bottom = min(img_h, bottom + pad_y)
+
+                        # Fall back to full page width whenever horizontal margins look tight
+                        if left < int(img_w * 0.08) or right > int(img_w * 0.92):
+                            left, right = 0, img_w
 
                     if (right - left) < 25 or (bottom - top) < 25:
-                        continue
+                        left, top, right, bottom = 0, 0, img_w, img_h
 
                     cropped = img.crop((left, top, right, bottom)).convert("RGB")
 

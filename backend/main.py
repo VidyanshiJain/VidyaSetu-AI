@@ -7,7 +7,7 @@ import time
 import traceback
 from pathlib import Path
 from typing import Any, Optional, Union
-from fastapi import FastAPI, UploadFile, File, Form
+from fastapi import Depends, FastAPI, File, Form, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -64,6 +64,25 @@ from backend.database import (
     update_sample_paper_answer_key,
     global_search_db,
     get_weak_topics_analytics,
+    get_user_by_email,
+    get_user_by_id,
+    create_user_and_claim_legacy_if_first,
+    update_user_full_name,
+    update_user_password_hash,
+    verify_flashcard_owner,
+    verify_recall_qa_owner,
+)
+from backend.auth_service import (
+    SESSION_COOKIE_NAME,
+    SESSION_TTL_DAYS,
+    get_optional_current_user,
+    hash_password,
+    issue_session_for_user,
+    normalize_email,
+    require_current_user,
+    revoke_request_session,
+    validate_email_format,
+    verify_password,
 )
 from backend.youtube_service import (
     extract_video_id,
@@ -239,7 +258,8 @@ class QuizSubmitRequest(BaseModel):
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -677,11 +697,153 @@ async def generate_visual_endpoint(
         }
 
 
+class RegisterRequest(BaseModel):
+    full_name: str
+    email: str
+    password: str
+
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+
+
+class ProfileUpdateRequest(BaseModel):
+    full_name: str
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str
+    new_password: str
+
+
+def _set_session_cookie(response: Response, raw_token: str, request: Request) -> None:
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=raw_token,
+        httponly=True,
+        samesite="lax",
+        secure=(request.url.scheme == "https"),
+        max_age=SESSION_TTL_DAYS * 24 * 60 * 60,
+        path="/",
+    )
+
+
+@app.post("/auth/register")
+def register_endpoint(payload: RegisterRequest, request: Request, response: Response):
+    """Register a new user account; first registered user inherits legacy user_id IS NULL / 1 records."""
+    try:
+        full_name = (payload.full_name or "").strip()
+        email = normalize_email(payload.email)
+        password = payload.password or ""
+
+        if len(full_name) < 2:
+            return JSONResponse(status_code=400, content={"status": "error", "message": "Please enter your full name."})
+        if not validate_email_format(email):
+            return JSONResponse(status_code=400, content={"status": "error", "message": "Please enter a valid email address."})
+        if len(password) < 6:
+            return JSONResponse(status_code=400, content={"status": "error", "message": "Password must be at least 6 characters long."})
+
+        if get_user_by_email(email):
+            return JSONResponse(status_code=409, content={"status": "error", "message": "An account with this email already exists."})
+
+        pw_hash = hash_password(password)
+        user = create_user_and_claim_legacy_if_first(full_name=full_name, email=email, password_hash=pw_hash)
+        raw_token, _ = issue_session_for_user(user["id"])
+        _set_session_cookie(response, raw_token, request)
+        return {"status": "success", "user": user}
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"status": "error", "message": "Could not create account. Please try again."})
+
+
+@app.post("/auth/login")
+def login_endpoint(payload: LoginRequest, request: Request, response: Response):
+    """Authenticate an existing user and issue an HttpOnly session cookie."""
+    try:
+        email = normalize_email(payload.email)
+        password = payload.password or ""
+        user_row = get_user_by_email(email)
+        if not user_row or not verify_password(password, user_row.get("password_hash", "")):
+            return JSONResponse(status_code=401, content={"status": "error", "message": "Invalid email or password."})
+
+        user = {
+            "id": int(user_row["id"]),
+            "full_name": str(user_row["full_name"]),
+            "email": str(user_row["email"]),
+        }
+        raw_token, _ = issue_session_for_user(user["id"])
+        _set_session_cookie(response, raw_token, request)
+        return {"status": "success", "user": user}
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"status": "error", "message": "Login failed. Please try again."})
+
+
+@app.post("/auth/logout")
+def logout_endpoint(request: Request, response: Response):
+    """Revoke the current session and clear the session cookie."""
+    try:
+        revoke_request_session(request)
+        response.delete_cookie(key=SESSION_COOKIE_NAME, path="/", samesite="lax", httponly=True)
+        return {"status": "logged_out"}
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"status": "error", "message": "Logout failed."})
+
+
+@app.get("/auth/me")
+def auth_me_endpoint(request: Request):
+    """Return current authenticated user or { authenticated: false, user: null } without 401."""
+    try:
+        user = get_optional_current_user(request)
+        if not user:
+            return {"authenticated": False, "user": None}
+        return {"authenticated": True, "user": user}
+    except Exception:
+        return {"authenticated": False, "user": None}
+
+
+@app.patch("/auth/profile")
+def update_profile_endpoint(payload: ProfileUpdateRequest, current_user: dict = Depends(require_current_user)):
+    """Update the authenticated user's full name."""
+    try:
+        clean_name = (payload.full_name or "").strip()
+        if len(clean_name) < 2 or len(clean_name) > 80:
+            return JSONResponse(status_code=400, content={"status": "error", "message": "Full name must be between 2 and 80 characters."})
+        updated = update_user_full_name(current_user["id"], clean_name)
+        if not updated:
+            return JSONResponse(status_code=404, content={"status": "error", "message": "User account not found."})
+        return {"status": "success", "user": updated}
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"status": "error", "message": "Could not update profile."})
+
+
+@app.post("/auth/change-password")
+def change_password_endpoint(payload: ChangePasswordRequest, current_user: dict = Depends(require_current_user)):
+    """Verify current password and update to a new password."""
+    try:
+        curr_pw = payload.current_password or ""
+        new_pw = payload.new_password or ""
+        user_row = get_user_by_id(current_user["id"])
+        if not user_row or not verify_password(curr_pw, user_row.get("password_hash", "")):
+            return JSONResponse(status_code=400, content={"status": "error", "message": "Current password is incorrect."})
+        if len(new_pw) < 6:
+            return JSONResponse(status_code=400, content={"status": "error", "message": "New password must be at least 6 characters long."})
+        new_hash = hash_password(new_pw)
+        update_user_password_hash(current_user["id"], new_hash)
+        return {"status": "password_updated"}
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"status": "error", "message": "Could not update password."})
+
+
 # ================= PHASE 4: FOLDERS & NOTES CRUD =================
 @app.get("/folders")
-def get_folders_endpoint():
+def get_folders_endpoint(current_user: dict = Depends(require_current_user)):
     try:
-        folders = list_folders()
+        folders = list_folders(user_id=current_user["id"])
         return {"status": "success", "folders": folders}
     except Exception as e:
         traceback.print_exc()
@@ -689,13 +851,13 @@ def get_folders_endpoint():
 
 
 @app.post("/folders")
-def create_folder_endpoint(payload: FolderCreate):
+def create_folder_endpoint(payload: FolderCreate, current_user: dict = Depends(require_current_user)):
     try:
         clean_subject = (payload.subject or "").strip() or "General"
         clean_unit = (payload.name or payload.unit or "").strip() or "Unit 1"
         if payload.parent_id is not None and not payload.subject:
             clean_subject = f"Sub_{payload.parent_id}"
-        folder = ensure_folder(clean_subject, clean_unit, parent_id=payload.parent_id)
+        folder = ensure_folder(clean_subject, clean_unit, parent_id=payload.parent_id, user_id=current_user["id"])
         return {"status": "success", "folder": folder}
     except ValueError as ve:
         return JSONResponse(status_code=400, content={"status": "error", "message": str(ve)})
@@ -705,9 +867,9 @@ def create_folder_endpoint(payload: FolderCreate):
 
 
 @app.get("/folders/empty")
-def get_empty_folders_endpoint():
+def get_empty_folders_endpoint(current_user: dict = Depends(require_current_user)):
     try:
-        empty = list_empty_folders()
+        empty = list_empty_folders(user_id=current_user["id"])
         return {"status": "success", "folders": empty, "count": len(empty)}
     except Exception as e:
         traceback.print_exc()
@@ -715,9 +877,9 @@ def get_empty_folders_endpoint():
 
 
 @app.post("/folders/cleanup")
-def cleanup_empty_folders_endpoint(payload: FolderCleanupRequest):
+def cleanup_empty_folders_endpoint(payload: FolderCleanupRequest, current_user: dict = Depends(require_current_user)):
     try:
-        res = cleanup_empty_folders(payload.folder_ids)
+        res = cleanup_empty_folders(payload.folder_ids, user_id=current_user["id"])
         return {"status": "success", **res}
     except Exception as e:
         traceback.print_exc()
@@ -725,7 +887,7 @@ def cleanup_empty_folders_endpoint(payload: FolderCleanupRequest):
 
 
 @app.put("/folders/{folder_id}")
-def update_folder_endpoint(folder_id: int, payload: FolderUpdate):
+def update_folder_endpoint(folder_id: int, payload: FolderUpdate, current_user: dict = Depends(require_current_user)):
     try:
         updated = update_folder(
             folder_id,
@@ -734,6 +896,7 @@ def update_folder_endpoint(folder_id: int, payload: FolderUpdate):
             unit=payload.unit,
             parent_id=payload.parent_id,
             update_parent=payload.update_parent,
+            user_id=current_user["id"],
         )
         if not updated:
             return JSONResponse(status_code=404, content={"status": "error", "message": f"Folder {folder_id} not found."})
@@ -746,9 +909,9 @@ def update_folder_endpoint(folder_id: int, payload: FolderUpdate):
 
 
 @app.delete("/folders/{folder_id}")
-def delete_folder_endpoint(folder_id: int):
+def delete_folder_endpoint(folder_id: int, current_user: dict = Depends(require_current_user)):
     try:
-        res = delete_folder_if_empty(folder_id)
+        res = delete_folder_if_empty(folder_id, user_id=current_user["id"])
         return {"status": "success", **res}
     except ValueError as ve:
         return JSONResponse(status_code=400, content={"status": "error", "message": str(ve)})
@@ -906,9 +1069,10 @@ def list_notes_endpoint(
     subject: Optional[str] = None,
     unit: Optional[str] = None,
     q: Optional[str] = None,
+    current_user: dict = Depends(require_current_user),
 ):
     try:
-        notes = list_notes(subject=subject, unit=unit, search_query=q)
+        notes = list_notes(subject=subject, unit=unit, search_query=q, user_id=current_user["id"])
         return {"status": "success", "notes": notes}
     except Exception as e:
         traceback.print_exc()
@@ -916,13 +1080,17 @@ def list_notes_endpoint(
 
 
 @app.get("/notes-lookup")
-def lookup_note_by_source_endpoint(source_type: str = "", source_ref: str = ""):
+def lookup_note_by_source_endpoint(
+    source_type: str = "",
+    source_ref: str = "",
+    current_user: dict = Depends(require_current_user),
+):
     """Find the most recently updated saved note matching a non-empty source_ref and source_type."""
     try:
         clean_ref = (source_ref or "").strip()
         if not clean_ref:
             return {"status": "success", "match": None}
-        match = find_latest_note_by_source(source_type, clean_ref)
+        match = find_latest_note_by_source(source_type, clean_ref, user_id=current_user["id"])
         return {"status": "success", "match": match}
     except Exception as e:
         traceback.print_exc()
@@ -930,11 +1098,11 @@ def lookup_note_by_source_endpoint(source_type: str = "", source_ref: str = ""):
 
 
 @app.get("/notes/{note_id}")
-def get_note_endpoint(note_id: int):
+def get_note_endpoint(note_id: int, current_user: dict = Depends(require_current_user)):
     try:
-        note = get_note_by_id(note_id)
+        note = get_note_by_id(note_id, user_id=current_user["id"])
         if not note:
-            return {"status": "error", "message": f"Note {note_id} not found."}
+            return JSONResponse(status_code=404, content={"status": "error", "message": f"Note {note_id} not found."})
         return {"status": "success", "note": note}
     except Exception as e:
         traceback.print_exc()
@@ -1086,9 +1254,9 @@ def youtube_generate_visual_endpoint(payload: YouTubeExtractRequest):
 
 
 @app.post("/notes")
-def create_note_endpoint(payload: NotePayload):
+def create_note_endpoint(payload: NotePayload, current_user: dict = Depends(require_current_user)):
     try:
-        note_id = create_note(payload.model_dump())
+        note_id = create_note(payload.model_dump(), user_id=current_user["id"])
         return {"status": "success", "id": note_id, "message": "Note saved successfully."}
     except Exception as e:
         traceback.print_exc()
@@ -1240,9 +1408,9 @@ def youtube_generate_visual_endpoint(payload: YouTubeExtractRequest):
 
 
 @app.put("/notes/{note_id}")
-def update_note_endpoint(note_id: int, payload: NotePayload):
+def update_note_endpoint(note_id: int, payload: NotePayload, current_user: dict = Depends(require_current_user)):
     try:
-        existing = get_note_by_id(note_id)
+        existing = get_note_by_id(note_id, user_id=current_user["id"])
         if not existing:
             return JSONResponse(
                 status_code=404,
@@ -1275,7 +1443,7 @@ def update_note_endpoint(note_id: int, payload: NotePayload):
             "total_chunks": data.get("total_chunks") if data.get("total_chunks") is not None else existing.get("total_chunks", 0),
         }
 
-        updated = update_note(note_id, merged_payload)
+        updated = update_note(note_id, merged_payload, user_id=current_user["id"])
         if not updated:
             return JSONResponse(
                 status_code=404,
@@ -1445,9 +1613,9 @@ def youtube_generate_visual_endpoint(payload: YouTubeExtractRequest):
 
 
 @app.delete("/notes/{note_id}")
-def delete_note_endpoint(note_id: int):
+def delete_note_endpoint(note_id: int, current_user: dict = Depends(require_current_user)):
     try:
-        res = delete_note(note_id)
+        res = delete_note(note_id, user_id=current_user["id"])
         if not res.get("deleted"):
             return JSONResponse(status_code=404, content={"status": "error", "message": f"Note {note_id} not found to delete."})
         return {
@@ -1611,6 +1779,7 @@ async def extract_media_endpoint(
     start_page: int = Form(1),
     end_page: int = Form(0),
     auto_save: bool = Form(False),
+    current_user: dict = Depends(require_current_user),
 ):
     """Unified media extraction endpoint for PDF, DOCX, PPTX, TXT, MD, Images, Video, and Audio."""
     temp_path = None
@@ -1823,6 +1992,7 @@ async def extract_media_endpoint(
 
 @app.post("/extract-media-stream")
 async def extract_media_stream_endpoint(
+    request: Request,
     file: UploadFile = File(...),
     subject: str = Form("General"),
     unit: str = Form("Unit 1"),
@@ -1830,6 +2000,7 @@ async def extract_media_stream_endpoint(
     mode: str = Form("exact"),
     start_page: int = Form(1),
     end_page: int = Form(0),
+    current_user: dict = Depends(require_current_user),
 ):
     """Progressive NDJSON streaming endpoint for documents, images, audio, and video."""
     temp_path = None
@@ -2014,7 +2185,7 @@ async def extract_media_stream_endpoint(
                     temp_path,
                     ext,
                     str(STATIC_IMAGES_DIR) if category == "docx" else "",
-                    Path(original_name).stem,
+                    f"user_{current_user['id']}_{Path(original_name).stem}",
                 )
                 extracted_text = doc_details["text"]
                 image_map = doc_details.get("image_map", {})
@@ -2130,21 +2301,131 @@ async def extract_media_stream_endpoint(
                         if "API_KEY" in err_upper or "PERMISSION_DENIED" in err_upper:
                             break
 
-            elif category in {"pdf", "image"}:
-                total_chunks = 1
-                if category == "pdf":
+            elif category == "pdf":
+                pdf_info = await asyncio.to_thread(get_pdf_info, file_bytes)
+                pdf_total = int(pdf_info.get("total_pages", 1))
+                is_digital = bool(pdf_info.get("is_digital", False))
+                s_p = max(1, min(int(start_page or 1), pdf_total))
+                e_p = pdf_total if (not end_page or int(end_page) <= 0) else max(s_p, min(int(end_page), pdf_total))
+                page_count = max(1, e_p - s_p + 1)
+                unit_label = "pages"
+
+                chunk_span = 10 if is_digital else 2
+                page_ranges = [
+                    (c_start, min(e_p, c_start + chunk_span - 1))
+                    for c_start in range(s_p, e_p + 1, chunk_span)
+                ]
+                total_chunks = max(1, len(page_ranges))
+
+                yield _ndjson_line({
+                    "type": "meta",
+                    "title": note_title,
+                    "source_type": "pdf",
+                    "source_ref": original_name,
+                    "page_count": page_count,
+                    "page_count_source": "pdf",
+                    "word_count": 0,
+                    "unit_label": "pages",
+                    "is_estimated": False,
+                    "total_chunks": total_chunks,
+                    "read_ms": 0,
+                })
+
+                cancel_flag = {"cancelled": False}
+                for idx, (c_start, c_end) in enumerate(page_ranges, start=1):
+                    if await request.is_disconnected():
+                        cancel_flag["cancelled"] = True
+                        break
+
+                    yield _ndjson_line({
+                        "type": "status",
+                        "stage": "extracting",
+                        "chunk_index": idx,
+                        "total_chunks": total_chunks,
+                        "message": f"Extracting pages {c_start}–{c_end} of {e_p}...",
+                    })
+
+                    t_chunk = time.perf_counter()
+                    failed_pages_in_chunk = []
                     try:
-                        info = await asyncio.to_thread(get_pdf_info, file_bytes)
-                        pdf_total = int(info.get("total_pages", 1))
-                        s_p = max(1, int(start_page or 1))
-                        e_p = pdf_total if (not end_page or int(end_page) <= 0) else min(int(end_page), pdf_total)
-                        page_count = max(1, e_p - s_p + 1)
-                    except Exception:
-                        page_count = 1
-                    unit_label = "pages"
-                else:
-                    page_count = 1
-                    unit_label = "image"
+                        worker_task = asyncio.create_task(
+                            asyncio.to_thread(
+                                extract_text_notes,
+                                [(file_bytes, resolved_mime)],
+                                clean_mode,
+                                c_start,
+                                c_end,
+                                lambda: cancel_flag["cancelled"],
+                                failed_pages_in_chunk,
+                            )
+                        )
+                        loop = asyncio.get_running_loop()
+                        deadline = loop.time() + CHUNK_TIMEOUT_SECONDS
+                        last_keepalive = loop.time()
+
+                        while not worker_task.done():
+                            if await request.is_disconnected():
+                                cancel_flag["cancelled"] = True
+                                worker_task.cancel()
+                                break
+                            remaining = deadline - loop.time()
+                            if remaining <= 0:
+                                cancel_flag["cancelled"] = True
+                                worker_task.cancel()
+                                raise asyncio.TimeoutError(f"Pages {c_start}–{c_end} exceeded {CHUNK_TIMEOUT_SECONDS}s.")
+                            try:
+                                await asyncio.wait_for(asyncio.shield(worker_task), timeout=min(3.0, remaining))
+                            except asyncio.TimeoutError:
+                                if (loop.time() - last_keepalive) >= 12.0 and not worker_task.done():
+                                    last_keepalive = loop.time()
+                                    yield _ndjson_line({
+                                        "type": "status",
+                                        "stage": "extracting",
+                                        "chunk_index": idx,
+                                        "total_chunks": total_chunks,
+                                        "message": f"Pages {c_start}–{c_end} are dense — still processing...",
+                                    })
+
+                        if cancel_flag["cancelled"]:
+                            break
+
+                        text_result = await worker_task
+                        elapsed_ms = int((time.perf_counter() - t_chunk) * 1000)
+                        chunk_html = text_result.get("content_html", "")
+                        diagram_count += int(text_result.get("diagram_count", 0))
+                        if failed_pages_in_chunk:
+                            failed_chunks += 1
+                            yield _ndjson_line({
+                                "type": "chunk_error",
+                                "chunk_index": idx,
+                                "total_chunks": total_chunks,
+                                "message": f"{failed_pages_in_chunk[0]['page_label']} timed out — you can re-extract missing pages.",
+                            })
+                        if chunk_html:
+                            combined_chunks.append(chunk_html)
+                            completed_chunks += 1
+                            yield _ndjson_line({
+                                "type": "chunk",
+                                "chunk_index": idx,
+                                "total_chunks": total_chunks,
+                                "html_content": chunk_html,
+                                "elapsed_ms": elapsed_ms,
+                            })
+                    except Exception as pdf_err:
+                        failed_chunks += 1
+                        friendly_err = _friendly_chunk_error(pdf_err, CHUNK_TIMEOUT_SECONDS)
+                        print(f"[PDF PART {idx}/{total_chunks}] Failed: {friendly_err}", flush=True)
+                        yield _ndjson_line({
+                            "type": "chunk_error",
+                            "chunk_index": idx,
+                            "total_chunks": total_chunks,
+                            "message": friendly_err,
+                        })
+
+            elif category == "image":
+                total_chunks = 1
+                page_count = 1
+                unit_label = "image"
 
                 yield _ndjson_line({
                     "type": "meta",
@@ -2333,10 +2614,10 @@ def _get_note_source_html(note: dict) -> str:
 
 
 @app.get("/notes/{note_id}/revision")
-def get_note_revision_endpoint(note_id: int):
+def get_note_revision_endpoint(note_id: int, current_user: dict = Depends(require_current_user)):
     """Return cached flashcards, cheatsheet, recall Q&A, and stats for a saved note."""
     try:
-        note = get_note_by_id(note_id)
+        note = get_note_by_id(note_id, user_id=current_user["id"])
         if not note:
             return JSONResponse(status_code=404, content={"status": "error", "message": f"Note {note_id} not found."})
         revision = get_note_revision(note_id)
@@ -2347,10 +2628,10 @@ def get_note_revision_endpoint(note_id: int):
 
 
 @app.post("/notes/{note_id}/flashcards/generate")
-async def generate_flashcards_endpoint(note_id: int, payload: FlashcardGenerateRequest):
+async def generate_flashcards_endpoint(note_id: int, payload: FlashcardGenerateRequest, current_user: dict = Depends(require_current_user)):
     """Generate (or return cached) flashcards for a saved note."""
     try:
-        note = get_note_by_id(note_id)
+        note = get_note_by_id(note_id, user_id=current_user["id"])
         if not note:
             return JSONResponse(status_code=404, content={"status": "error", "message": f"Note {note_id} not found."})
 
@@ -2386,10 +2667,10 @@ async def generate_flashcards_endpoint(note_id: int, payload: FlashcardGenerateR
 
 
 @app.post("/notes/{note_id}/flashcards")
-def create_custom_flashcard_endpoint(note_id: int, payload: FlashcardCreateRequest):
+def create_custom_flashcard_endpoint(note_id: int, payload: FlashcardCreateRequest, current_user: dict = Depends(require_current_user)):
     """Add a custom user flashcard to a saved note."""
     try:
-        note = get_note_by_id(note_id)
+        note = get_note_by_id(note_id, user_id=current_user["id"])
         if not note:
             return JSONResponse(status_code=404, content={"status": "error", "message": f"Note {note_id} not found."})
         card = add_flashcard(note_id, payload.front, payload.back, payload.hint, payload.difficulty)
@@ -2403,9 +2684,11 @@ def create_custom_flashcard_endpoint(note_id: int, payload: FlashcardCreateReque
 
 
 @app.delete("/flashcards/{card_id}")
-def delete_flashcard_endpoint(card_id: int):
+def delete_flashcard_endpoint(card_id: int, current_user: dict = Depends(require_current_user)):
     """Delete a single flashcard by id."""
     try:
+        if not verify_flashcard_owner(card_id, current_user["id"]):
+            return JSONResponse(status_code=404, content={"status": "error", "message": f"Flashcard {card_id} not found."})
         deleted = delete_flashcard(card_id)
         if not deleted:
             return JSONResponse(status_code=404, content={"status": "error", "message": f"Flashcard {card_id} not found."})
@@ -2416,10 +2699,10 @@ def delete_flashcard_endpoint(card_id: int):
 
 
 @app.post("/notes/{note_id}/cheatsheet/generate")
-async def generate_cheatsheet_endpoint(note_id: int, payload: CheatsheetGenerateRequest):
+async def generate_cheatsheet_endpoint(note_id: int, payload: CheatsheetGenerateRequest, current_user: dict = Depends(require_current_user)):
     """Generate (or return cached) Quick Revision Cheat Sheet for a saved note."""
     try:
-        note = get_note_by_id(note_id)
+        note = get_note_by_id(note_id, user_id=current_user["id"])
         if not note:
             return JSONResponse(status_code=404, content={"status": "error", "message": f"Note {note_id} not found."})
 
@@ -2454,10 +2737,10 @@ async def generate_cheatsheet_endpoint(note_id: int, payload: CheatsheetGenerate
 
 
 @app.post("/notes/{note_id}/recall-qa/generate")
-async def generate_recall_qa_endpoint(note_id: int, payload: RecallGenerateRequest):
+async def generate_recall_qa_endpoint(note_id: int, payload: RecallGenerateRequest, current_user: dict = Depends(require_current_user)):
     """Generate (or return cached) Recall Q&A items for a saved note."""
     try:
-        note = get_note_by_id(note_id)
+        note = get_note_by_id(note_id, user_id=current_user["id"])
         if not note:
             return JSONResponse(status_code=404, content={"status": "error", "message": f"Note {note_id} not found."})
 
@@ -2493,9 +2776,11 @@ async def generate_recall_qa_endpoint(note_id: int, payload: RecallGenerateReque
 
 
 @app.post("/recall-qa/{qa_id}/status")
-def update_recall_status_endpoint(qa_id: int, payload: RecallStatusRequest):
+def update_recall_status_endpoint(qa_id: int, payload: RecallStatusRequest, current_user: dict = Depends(require_current_user)):
     """Update a recall question's status ('pending' | 'got_it' | 'review_again') and return stats."""
     try:
+        if not verify_recall_qa_owner(qa_id, current_user["id"]):
+            return JSONResponse(status_code=404, content={"status": "error", "message": f"Recall question {qa_id} not found."})
         updated_item = update_recall_question_status(qa_id, payload.status)
         if not updated_item:
             return JSONResponse(status_code=404, content={"status": "error", "message": f"Recall question {qa_id} not found."})
@@ -2509,10 +2794,10 @@ def update_recall_status_endpoint(qa_id: int, payload: RecallStatusRequest):
 
 
 @app.post("/notes/{note_id}/summary-mindmap/generate")
-async def generate_summary_mindmap_endpoint(note_id: int, payload: SummaryMindmapGenerateRequest):
+async def generate_summary_mindmap_endpoint(note_id: int, payload: SummaryMindmapGenerateRequest, current_user: dict = Depends(require_current_user)):
     """Generate (or return cached) Summary & Mindmap for a saved note."""
     try:
-        note = get_note_by_id(note_id)
+        note = get_note_by_id(note_id, user_id=current_user["id"])
         if not note:
             return JSONResponse(status_code=404, content={"status": "error", "message": f"Note {note_id} not found."})
 
@@ -2566,7 +2851,7 @@ async def generate_summary_mindmap_endpoint(note_id: int, payload: SummaryMindma
 
 # ================= PHASE 7A: TIMED MCQ QUIZZES =================
 @app.post("/quizzes/generate")
-async def generate_quiz_endpoint(payload: QuizGenerateRequest):
+async def generate_quiz_endpoint(payload: QuizGenerateRequest, current_user: dict = Depends(require_current_user)):
     """Generate a timed MCQ quiz from selected notes, a note, folder (recursive), or subject."""
     try:
         clean_scope = (payload.scope_type or "").strip().lower()
@@ -2588,6 +2873,7 @@ async def generate_quiz_endpoint(payload: QuizGenerateRequest):
             folder_id=payload.folder_id,
             subject=payload.subject,
             note_ids=payload.note_ids,
+            user_id=current_user["id"],
         )
         quiz_title = (payload.title or "").strip() or default_title
         if not scope_notes:
@@ -2622,6 +2908,7 @@ async def generate_quiz_endpoint(payload: QuizGenerateRequest):
             time_limit_seconds=time_limit_seconds,
             questions_list=questions,
             note_ids=used_note_ids,
+            user_id=current_user["id"],
         )
         return {
             "status": "success",
@@ -2642,10 +2929,11 @@ def list_quizzes_endpoint(
     note_id: Optional[int] = None,
     folder_id: Optional[int] = None,
     subject: Optional[str] = None,
+    current_user: dict = Depends(require_current_user),
 ):
     """List saved quizzes (newest first) with attempt counts and scores."""
     try:
-        quizzes = list_quizzes(note_id=note_id, folder_id=folder_id, subject=subject)
+        quizzes = list_quizzes(note_id=note_id, folder_id=folder_id, subject=subject, user_id=current_user["id"])
         return {"status": "success", "quizzes": quizzes}
     except Exception as e:
         traceback.print_exc()
@@ -2653,10 +2941,10 @@ def list_quizzes_endpoint(
 
 
 @app.get("/quizzes/{quiz_id}")
-def get_quiz_endpoint(quiz_id: int):
+def get_quiz_endpoint(quiz_id: int, current_user: dict = Depends(require_current_user)):
     """Return quiz metadata and sanitized questions for active play."""
     try:
-        quiz = get_quiz_by_id(quiz_id)
+        quiz = get_quiz_by_id(quiz_id, user_id=current_user["id"])
         if not quiz:
             return JSONResponse(status_code=404, content={"status": "error", "message": f"Quiz {quiz_id} not found."})
         return {"status": "success", "quiz": sanitize_quiz_for_play(quiz)}
@@ -2666,7 +2954,7 @@ def get_quiz_endpoint(quiz_id: int):
 
 
 @app.post("/quizzes/{quiz_id}/submit")
-def submit_quiz_endpoint(quiz_id: int, payload: QuizSubmitRequest):
+def submit_quiz_endpoint(quiz_id: int, payload: QuizSubmitRequest, current_user: dict = Depends(require_current_user)):
     """Grade quiz answers server-side, save attempt, and return full review breakdown."""
     try:
         result = submit_quiz_attempt(
@@ -2674,6 +2962,7 @@ def submit_quiz_endpoint(quiz_id: int, payload: QuizSubmitRequest):
             answers=payload.answers,
             time_taken_seconds=payload.time_taken_seconds,
             timed_out=payload.timed_out,
+            user_id=current_user["id"],
         )
         if not result:
             return JSONResponse(status_code=404, content={"status": "error", "message": f"Quiz {quiz_id} not found."})
@@ -2684,13 +2973,13 @@ def submit_quiz_endpoint(quiz_id: int, payload: QuizSubmitRequest):
 
 
 @app.get("/quizzes/{quiz_id}/attempts")
-def list_quiz_attempts_endpoint(quiz_id: int):
+def list_quiz_attempts_endpoint(quiz_id: int, current_user: dict = Depends(require_current_user)):
     """Return saved attempt summaries for a quiz."""
     try:
-        quiz = get_quiz_by_id(quiz_id)
+        quiz = get_quiz_by_id(quiz_id, user_id=current_user["id"])
         if not quiz:
             return JSONResponse(status_code=404, content={"status": "error", "message": f"Quiz {quiz_id} not found."})
-        attempts = list_quiz_attempts(quiz_id)
+        attempts = list_quiz_attempts(quiz_id, user_id=current_user["id"])
         return {"status": "success", "quiz_id": quiz_id, "attempts": attempts}
     except Exception as e:
         traceback.print_exc()
@@ -2698,10 +2987,10 @@ def list_quiz_attempts_endpoint(quiz_id: int):
 
 
 @app.get("/quizzes/{quiz_id}/attempts/{attempt_id}")
-def get_quiz_attempt_detail_endpoint(quiz_id: int, attempt_id: int):
+def get_quiz_attempt_detail_endpoint(quiz_id: int, attempt_id: int, current_user: dict = Depends(require_current_user)):
     """Return full review breakdown for a specific past quiz attempt."""
     try:
-        detail = get_quiz_attempt_detail(quiz_id, attempt_id)
+        detail = get_quiz_attempt_detail(quiz_id, attempt_id, user_id=current_user["id"])
         if not detail:
             return JSONResponse(status_code=404, content={"status": "error", "message": f"Quiz attempt {attempt_id} not found."})
         return {"status": "success", **detail}
@@ -2711,10 +3000,10 @@ def get_quiz_attempt_detail_endpoint(quiz_id: int, attempt_id: int):
 
 
 @app.delete("/quizzes/{quiz_id}")
-def delete_quiz_endpoint(quiz_id: int):
+def delete_quiz_endpoint(quiz_id: int, current_user: dict = Depends(require_current_user)):
     """Delete a quiz and its attempts."""
     try:
-        deleted = delete_quiz(quiz_id)
+        deleted = delete_quiz(quiz_id, user_id=current_user["id"])
         if not deleted:
             return JSONResponse(status_code=404, content={"status": "error", "message": f"Quiz {quiz_id} not found."})
         return {"status": "success", "deleted_id": quiz_id}
@@ -2781,6 +3070,7 @@ async def generate_sample_paper_endpoint(
     note_ids_json: str = Form("[]"),
     pyq_files: Optional[list[UploadFile]] = File(default=None),
     notes_files: Optional[list[UploadFile]] = File(default=None),
+    current_user: dict = Depends(require_current_user),
 ):
     """Generate a formal sample question paper (and optional model answer key) from PYQ, uploaded notes, or saved notes."""
     try:
@@ -2824,7 +3114,7 @@ async def generate_sample_paper_endpoint(
 
         saved_notes_text = ""
         if note_ids:
-            saved_rows = get_notes_by_ids(note_ids)
+            saved_rows = get_notes_by_ids(note_ids, user_id=current_user["id"])
             saved_parts = []
             for n in saved_rows:
                 n_html = _get_note_source_html(n)
@@ -2865,6 +3155,7 @@ async def generate_sample_paper_endpoint(
             include_answer_key=bool(include_answer_key),
             paper=gen_result["paper"],
             answer_key=gen_result.get("answer_key", []),
+            user_id=current_user["id"],
         )
         return {
             "status": "success",
@@ -2881,10 +3172,10 @@ async def generate_sample_paper_endpoint(
 
 
 @app.get("/sample-papers")
-def list_sample_papers_endpoint():
+def list_sample_papers_endpoint(current_user: dict = Depends(require_current_user)):
     """List saved sample papers newest first."""
     try:
-        papers = list_sample_papers()
+        papers = list_sample_papers(user_id=current_user["id"])
         return {"status": "success", "sample_papers": papers}
     except Exception as e:
         traceback.print_exc()
@@ -2892,10 +3183,10 @@ def list_sample_papers_endpoint():
 
 
 @app.get("/sample-papers/{paper_id}")
-def get_sample_paper_endpoint(paper_id: int):
+def get_sample_paper_endpoint(paper_id: int, current_user: dict = Depends(require_current_user)):
     """Return full sample paper and model answer key."""
     try:
-        paper = get_sample_paper_by_id(paper_id)
+        paper = get_sample_paper_by_id(paper_id, user_id=current_user["id"])
         if not paper:
             return JSONResponse(status_code=404, content={"status": "error", "message": f"Sample paper {paper_id} not found."})
         return {"status": "success", "sample_paper": paper}
@@ -2905,10 +3196,10 @@ def get_sample_paper_endpoint(paper_id: int):
 
 
 @app.post("/sample-papers/{paper_id}/expand-answer-key")
-async def expand_sample_paper_answer_key_endpoint(paper_id: int):
+async def expand_sample_paper_answer_key_endpoint(paper_id: int, current_user: dict = Depends(require_current_user)):
     """Regenerate detailed mark-weighted model answers for an existing saved sample paper."""
     try:
-        existing = get_sample_paper_by_id(paper_id)
+        existing = get_sample_paper_by_id(paper_id, user_id=current_user["id"])
         if not existing:
             return JSONResponse(status_code=404, content={"status": "error", "message": f"Sample paper {paper_id} not found."})
 
@@ -2919,7 +3210,7 @@ async def expand_sample_paper_answer_key_endpoint(paper_id: int):
         note_ids = existing.get("note_ids") or []
         source_text = ""
         if note_ids:
-            saved_rows = get_notes_by_ids(note_ids)
+            saved_rows = get_notes_by_ids(note_ids, user_id=current_user["id"])
             parts = []
             for n in saved_rows:
                 n_html = _get_note_source_html(n)
@@ -2931,7 +3222,7 @@ async def expand_sample_paper_answer_key_endpoint(paper_id: int):
             asyncio.to_thread(generate_detailed_answer_key, paper_obj, source_text),
             timeout=150,
         )
-        updated = update_sample_paper_answer_key(paper_id, new_ak)
+        updated = update_sample_paper_answer_key(paper_id, new_ak, user_id=current_user["id"])
         if not updated:
             return JSONResponse(status_code=404, content={"status": "error", "message": f"Sample paper {paper_id} not found."})
 
@@ -2949,10 +3240,10 @@ async def expand_sample_paper_answer_key_endpoint(paper_id: int):
 
 
 @app.delete("/sample-papers/{paper_id}")
-def delete_sample_paper_endpoint(paper_id: int):
+def delete_sample_paper_endpoint(paper_id: int, current_user: dict = Depends(require_current_user)):
     """Delete a saved sample paper by id."""
     try:
-        deleted = delete_sample_paper(paper_id)
+        deleted = delete_sample_paper(paper_id, user_id=current_user["id"])
         if not deleted:
             return JSONResponse(status_code=404, content={"status": "error", "message": f"Sample paper {paper_id} not found."})
         return {"status": "success", "deleted_id": paper_id}
@@ -2967,10 +3258,11 @@ def global_search_endpoint(
     q: str = "",
     type: str = "all",
     limit: int = 8,
+    current_user: dict = Depends(require_current_user),
 ):
     """Global search across notes, folders, quizzes, and sample papers."""
     try:
-        result = global_search_db(q=q, search_type=type, limit=limit)
+        result = global_search_db(q=q, search_type=type, limit=limit, user_id=current_user["id"])
         return {"status": "success", **result}
     except Exception as e:
         traceback.print_exc()
@@ -2978,10 +3270,10 @@ def global_search_endpoint(
 
 
 @app.get("/analytics/weak-topics")
-def weak_topics_analytics_endpoint(limit: int = 30):
+def weak_topics_analytics_endpoint(limit: int = 30, current_user: dict = Depends(require_current_user)):
     """Compute weak topics accuracy and active missed questions across regular quiz attempts."""
     try:
-        result = get_weak_topics_analytics(limit=limit)
+        result = get_weak_topics_analytics(limit=limit, user_id=current_user["id"])
         return {"status": "success", **result}
     except Exception as e:
         traceback.print_exc()

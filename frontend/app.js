@@ -1,4 +1,8 @@
-const API_BASE = "http://127.0.0.1:8000";
+const API_BASE =
+  (window.location.protocol === "http:" || window.location.protocol === "https:") &&
+  window.location.port === "8000"
+    ? ""
+    : `http://${window.location.hostname || "127.0.0.1"}:8000`;
 
 // View Containers
 const extractorView = document.getElementById("extractorView");
@@ -27,7 +31,6 @@ const stopExtractBtn = document.getElementById("stopExtractBtn");
 // Sidebar & Library Elements
 const sidebar = document.getElementById("sidebar");
 const sidebarToggleBtn = document.getElementById("sidebarToggleBtn");
-const sidebarQuizBtn = document.getElementById("sidebarQuizBtn");
 const sidebarNavQuizzes = document.getElementById("sidebarNavQuizzes");
 const sidebarNavSamplePapers = document.getElementById("sidebarNavSamplePapers");
 const sidebarQuizzesCount = document.getElementById("sidebarQuizzesCount");
@@ -828,12 +831,31 @@ function buildInlineDiagramHtml(imageDataUrl, caption) {
   }
 }
 
+function renderNoteMathSafely(containerEl) {
+  try {
+    if (!containerEl || typeof renderMathInElement !== "function") return;
+    renderMathInElement(containerEl, {
+      delimiters: [
+        { left: "$$", right: "$$", display: true },
+        { left: "$", right: "$", display: false },
+        { left: "\\(", right: "\\)", display: false },
+        { left: "\\[", right: "\\]", display: true },
+      ],
+      ignoredTags: ["script", "noscript", "style", "textarea", "pre", "code"],
+      throwOnError: false,
+    });
+  } catch (err) {
+    console.error("renderNoteMathSafely error:", err);
+  }
+}
+
 function renderExtractorState(mode) {
   try {
     const state = extractorState[mode];
     if (!state) return;
 
     notesDisplay.innerHTML = state.notesHtml || DEFAULT_EMPTY_NOTES[mode];
+    renderNoteMathSafely(notesDisplay);
     statusText.textContent = state.statusMessage || "";
 
     if (mode === "exact") {
@@ -1319,6 +1341,85 @@ function hidePracticeWorkspaces() {
   } catch (_) {}
 }
 
+const extractorIncompleteFooter = document.getElementById("extractorIncompleteFooter");
+const savedIncompleteFooter = document.getElementById("savedIncompleteFooter");
+
+function renderIncompleteFooter(scope, opts = {}) {
+  try {
+    const el = scope === "saved" ? savedIncompleteFooter : extractorIncompleteFooter;
+    if (!el) return;
+    if (!opts || !opts.visible) {
+      el.classList.add("hidden");
+      el.classList.remove("is-live");
+      el.innerHTML = "";
+      return;
+    }
+
+    const completed = Number(opts.completed || 0);
+    const total = Number(opts.total || 0);
+
+    if (opts.isLive) {
+      el.classList.remove("hidden");
+      el.classList.add("is-live");
+      const progressDetail =
+        total > 1
+          ? `Extracted ${completed} of ${total} sections so far.`
+          : opts.pageCount > 1
+          ? `Processing ${opts.pageCount} pages...`
+          : "Processing remaining content...";
+      el.innerHTML = `
+        <div class="incomplete-footer-main">
+          <div class="incomplete-footer-spinner" aria-hidden="true"></div>
+          <div>
+            <div class="incomplete-footer-title">Extraction in progress — remaining pages are still being generated...</div>
+            <div class="incomplete-footer-detail">${escapeHtml(progressDetail)}</div>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    el.classList.remove("hidden", "is-live");
+    const detailMsg =
+      total > 0
+        ? `Extracted ${completed} of ${total} parts. Extraction stopped before completion — remaining pages have not been extracted yet.`
+        : "This note was partially extracted. Remaining pages are still pending.";
+
+    el.innerHTML = `
+      <div class="incomplete-footer-main">
+        <div>
+          <div class="incomplete-footer-title">Extraction Incomplete — Remaining Content Pending</div>
+          <div class="incomplete-footer-detail">${escapeHtml(detailMsg)}</div>
+        </div>
+      </div>
+      ${
+        opts.canReextract
+          ? `<button type="button" class="btn-rev-secondary btn-incomplete-reextract">↻ Re-extract</button>`
+          : ""
+      }
+    `;
+
+    const reBtn = el.querySelector(".btn-incomplete-reextract");
+    if (reBtn) {
+      reBtn.addEventListener("click", () => {
+        try {
+          if (typeof opts.onReextract === "function") {
+            opts.onReextract();
+          } else if (scope === "saved" && reextractSavedNoteBtn) {
+            reextractSavedNoteBtn.click();
+          } else if (extractBtn) {
+            extractBtn.click();
+          }
+        } catch (err) {
+          console.error("btn-incomplete-reextract click error:", err);
+        }
+      });
+    }
+  } catch (err) {
+    console.error("renderIncompleteFooter error:", err);
+  }
+}
+
 function showExtractorView() {
   try {
     hidePracticeWorkspaces();
@@ -1361,8 +1462,10 @@ function renderSavedNoteTab(mode) {
       savedVisualSlot.innerHTML = "";
       savedVisualSlot.classList.add("hidden");
       savedNotesDisplay.innerHTML = state.notesHtml || DEFAULT_EMPTY_NOTES.savedExact;
+      renderNoteMathSafely(savedNotesDisplay);
     } else if (mode === "mindmap") {
       savedNotesDisplay.innerHTML = state.notesHtml || DEFAULT_EMPTY_NOTES.savedMindmap;
+      renderNoteMathSafely(savedNotesDisplay);
       if (state.hasVisual && state.mindmapData) {
         renderMindmapFromJson(state.mindmapData, savedVisualSlot);
       } else {
@@ -2385,6 +2488,13 @@ async function openSavedNote(noteId) {
     if (reextractSavedNoteBtn) {
       reextractSavedNoteBtn.classList.toggle("hidden", !savedNoteState.sourceRef);
     }
+    renderIncompleteFooter("saved", {
+      visible: Boolean(savedNoteState.isPartial),
+      isLive: false,
+      completed: savedNoteState.completedChunks,
+      total: savedNoteState.totalChunks,
+      canReextract: Boolean(savedNoteState.sourceRef),
+    });
 
     markSavedTabReady("exact", hasExact);
     markSavedTabReady("mindmap", hasMindmap);
@@ -2421,6 +2531,7 @@ if (newNoteBtn) {
       setStepProgress(null);
       resetStreamProgressStrip();
       setDraftStatus(null);
+      renderIncompleteFooter("extractor", { visible: false });
       hideSaveChoiceBanner();
       clearReextractTarget();
       currentDraft = null;
@@ -3814,6 +3925,13 @@ extractBtn.addEventListener("click", async () => {
             streamTotalChunks = Math.max(1, Number(ev.total_chunks || 1));
             streamProgressMeta.totalChunks = streamTotalChunks;
             streamProgressMeta.isPartial = streamTotalChunks > 1;
+            renderIncompleteFooter("extractor", {
+              visible: true,
+              isLive: true,
+              completed: 0,
+              total: streamTotalChunks,
+              pageCount: Number(ev.page_count || 0),
+            });
             currentDraft.title = ev.title || currentDraft.title;
             currentDraft.source_type = ev.source_type || currentDraft.source_type;
             currentDraft.source_ref = ev.source_ref || currentDraft.source_ref;
@@ -3879,6 +3997,13 @@ extractBtn.addEventListener("click", async () => {
             streamProgressMeta.isPartial = streamCompletedCount < cTotal;
             const pct = Math.min(100, Math.round((streamCompletedCount / cTotal) * 100));
             if (streamProgressFill) streamProgressFill.style.width = `${pct}%`;
+            renderIncompleteFooter("extractor", {
+              visible: true,
+              isLive: true,
+              completed: streamCompletedCount,
+              total: cTotal,
+              pageCount: currentDraft.page_count,
+            });
             if (linkedSavedNoteId && !pendingReextractNote) {
               setDraftStatus("updates");
             } else if (!linkedSavedNoteId && !isCurrentDraftSaved) {
@@ -3920,6 +4045,14 @@ extractBtn.addEventListener("click", async () => {
               : `Completed: ${doneCompleted}/${doneTotal} ${doneTotal === 1 ? "section" : "sections"}`;
 
             if (streamStatusText) streamStatusText.textContent = statusSummary;
+            if (selectedMode === targetMode && notesDisplay) renderNoteMathSafely(notesDisplay);
+            renderIncompleteFooter("extractor", {
+              visible: Boolean(streamProgressMeta.isPartial),
+              isLive: false,
+              completed: doneCompleted,
+              total: doneTotal,
+              canReextract: true,
+            });
             setTargetStatus(`${statusSummary} (${totalSec}s${countPart}) — click "Save to Notes" to store in library.`);
             markModeReady(targetMode, targetState.hasContent);
             if (targetState.hasContent) {
@@ -4034,7 +4167,15 @@ extractBtn.addEventListener("click", async () => {
             setDraftStatus("unsaved");
             if (draftStatusPill) draftStatusPill.textContent = "Unsaved Draft (Partial)";
             markModeReady(targetMode, targetState.hasContent);
+            renderIncompleteFooter("extractor", {
+              visible: true,
+              isLive: false,
+              completed: streamCompletedCount,
+              total: streamTotalChunks,
+              canReextract: true,
+            });
           } else {
+            renderIncompleteFooter("extractor", { visible: false });
             setTargetNotes(DEFAULT_EMPTY_NOTES[targetMode], false);
           }
         } else {
@@ -4321,17 +4462,16 @@ extractBtn.addEventListener("click", async () => {
   }
 });
 
-// Load folders and saved notes automatically on page open (deduplicated)
+// Load auth state once on page open; only load workspace data after authentication
 let _appInitialized = false;
 function initApp() {
   try {
     if (_appInitialized) return;
     _appInitialized = true;
     setMediaCategory("all");
-    loadFolders();
-    loadSavedNotes();
-    if (typeof refreshPracticeCounts === "function") refreshPracticeCounts();
-    checkEmptyFoldersBanner();
+    if (typeof checkAuthAndBoot === "function") {
+      checkAuthAndBoot();
+    }
   } catch (err) {
     console.error("initApp error:", err);
   }
@@ -4491,21 +4631,6 @@ async function switchRevisionTab(scope, targetTab) {
     if (!st || !dom) return;
 
     const nextTab = targetTab || "notes";
-    if (nextTab === "quiz") {
-      const effectiveNoteId = scope === "saved" ? savedNoteState.noteId : lastSavedExtractorNoteId;
-      if (typeof openQuizzesWorkspace === "function") {
-        openQuizzesWorkspace({
-          preselectNoteIds: effectiveNoteId ? [Number(effectiveNoteId)] : [],
-        });
-      }
-      return;
-    }
-    if (st.activeTab === "quiz" && nextTab !== "quiz") {
-      if (typeof confirmLeaveActiveQuiz === "function" && !confirmLeaveActiveQuiz()) {
-        return;
-      }
-    }
-
     st.activeTab = nextTab;
     if (dom.tabsBar) {
       dom.tabsBar.querySelectorAll(".revision-tab-pill").forEach((pill) => {
@@ -4588,7 +4713,7 @@ function renderRevisionPanel(scope) {
     }
 
     const errBanner = st.errorMsg
-      ? `<div class="rev-notice-banner" style="background:#fef2f2;border-color:#fecaca;color:#b91c1c;">⚠️ ${escapeHtml(st.errorMsg)}</div>`
+      ? `<div class="rev-notice-banner is-error">⚠️ ${escapeHtml(st.errorMsg)}</div>`
       : "";
     const truncBanner = st.truncatedWarning
       ? `<div class="rev-notice-banner">ℹ️ This note is very long (>45,000 chars), so revision items were generated from a balanced beginning/middle/end sample.</div>`
@@ -5779,10 +5904,6 @@ if (sidebarNavQuizzes) {
   });
 }
 
-if (sidebarQuizBtn) {
-  sidebarQuizBtn.addEventListener("click", () => openQuizzesWorkspace());
-}
-
 async function fetchAllQuizzes() {
   try {
     quizState.loadingList = true;
@@ -5826,7 +5947,7 @@ function renderQuizzesWorkspace() {
         ? quizState.weakAnalytics.missed_questions.length
         : 0;
     const errHtml = quizState.errorMsg
-      ? `<div class="rev-notice-banner" style="background:#fef2f2;border-color:#fecaca;color:#b91c1c;">⚠️ ${escapeHtml(quizState.errorMsg)}</div>`
+      ? `<div class="rev-notice-banner is-error">⚠️ ${escapeHtml(quizState.errorMsg)}</div>`
       : "";
 
     let bodyHtml = "";
@@ -6712,7 +6833,7 @@ function renderSamplePapersWorkspace() {
 
     const totalSaved = samplePaperState.savedPapers.length;
     const errHtml = samplePaperState.errorMsg
-      ? `<div class="rev-notice-banner" style="background:#fef2f2;border-color:#fecaca;color:#b91c1c;">⚠️ ${escapeHtml(samplePaperState.errorMsg)}</div>`
+      ? `<div class="rev-notice-banner is-error">⚠️ ${escapeHtml(samplePaperState.errorMsg)}</div>`
       : "";
 
     let bodyHtml = "";
@@ -7380,7 +7501,7 @@ function renderSamplePaperViewer(panel) {
     const answerKey = Array.isArray(rec.answer_key) ? rec.answer_key : [];
     const letters = ["A", "B", "C", "D"];
     const errHtml = samplePaperState.errorMsg
-      ? `<div class="rev-notice-banner" style="background:#fef2f2;border-color:#fecaca;color:#b91c1c;">⚠️ ${escapeHtml(samplePaperState.errorMsg)}</div>`
+      ? `<div class="rev-notice-banner is-error">⚠️ ${escapeHtml(samplePaperState.errorMsg)}</div>`
       : "";
 
     let globalQIdx = 0;
@@ -8162,5 +8283,601 @@ document.addEventListener("keydown", (e) => {
     }
   } catch (err) {
     console.error("Global search shortcut error:", err);
+  }
+});
+
+
+// =========================================================================
+// HOME PAGE, USER AUTHENTICATION & WORKSPACE ACCOUNT BAR
+// =========================================================================
+
+const homePageView = document.getElementById("homePageView");
+const appShell = document.getElementById("appShell");
+const homeNavGuestActions = document.getElementById("homeNavGuestActions");
+const homeNavAuthActions = document.getElementById("homeNavAuthActions");
+const homeUserPill = document.getElementById("homeUserPill");
+const homeLoginBtn = document.getElementById("homeLoginBtn");
+const homeGetStartedBtn = document.getElementById("homeGetStartedBtn");
+const homeOpenWorkspaceBtn = document.getElementById("homeOpenWorkspaceBtn");
+const homeLogoutBtn = document.getElementById("homeLogoutBtn");
+const heroPrimaryBtn = document.getElementById("heroPrimaryBtn");
+const heroSecondaryBtn = document.getElementById("heroSecondaryBtn");
+const workspaceBrandHomeBtn = document.getElementById("workspaceBrandHomeBtn");
+const sidebarBrandHomeBtn = document.getElementById("sidebarBrandHomeBtn");
+const sidebarUserInitials = document.getElementById("sidebarUserInitials");
+const sidebarUserName = document.getElementById("sidebarUserName");
+const sidebarUserEmail = document.getElementById("sidebarUserEmail");
+const sidebarSettingsBtn = document.getElementById("sidebarSettingsBtn");
+const sidebarLogoutBtn = document.getElementById("sidebarLogoutBtn");
+
+const settingsModal = document.getElementById("settingsModal");
+const closeSettingsModalBtn = document.getElementById("closeSettingsModalBtn");
+const themeLightBtn = document.getElementById("themeLightBtn");
+const themeDarkBtn = document.getElementById("themeDarkBtn");
+const settingsFullNameInput = document.getElementById("settingsFullNameInput");
+const settingsEmailInput = document.getElementById("settingsEmailInput");
+const settingsProfileMsg = document.getElementById("settingsProfileMsg");
+const settingsSaveProfileBtn = document.getElementById("settingsSaveProfileBtn");
+const settingsCurrPwInput = document.getElementById("settingsCurrPwInput");
+const settingsNewPwInput = document.getElementById("settingsNewPwInput");
+const settingsConfirmPwInput = document.getElementById("settingsConfirmPwInput");
+const settingsPwMsg = document.getElementById("settingsPwMsg");
+const settingsUpdatePwBtn = document.getElementById("settingsUpdatePwBtn");
+
+const authModal = document.getElementById("authModal");
+const authModalTitle = document.getElementById("authModalTitle");
+const closeAuthModalBtn = document.getElementById("closeAuthModalBtn");
+const authTabLogin = document.getElementById("authTabLogin");
+const authTabRegister = document.getElementById("authTabRegister");
+const authFullNameGroup = document.getElementById("authFullNameGroup");
+const authFullNameInput = document.getElementById("authFullNameInput");
+const authEmailInput = document.getElementById("authEmailInput");
+const authPasswordInput = document.getElementById("authPasswordInput");
+const authTogglePasswordBtn = document.getElementById("authTogglePasswordBtn");
+const authConfirmPasswordGroup = document.getElementById("authConfirmPasswordGroup");
+const authConfirmPasswordInput = document.getElementById("authConfirmPasswordInput");
+const authErrorBox = document.getElementById("authErrorBox");
+const authSubmitBtn = document.getElementById("authSubmitBtn");
+
+const authState = {
+  user: null,
+  mode: "login", // "login" | "register"
+  submitting: false,
+  workspaceLoaded: false,
+  handling401: false,
+};
+
+function updateAccountUi() {
+  try {
+    const u = authState.user;
+    const isLoggedIn = Boolean(u && u.id);
+    const label = u ? (u.full_name || u.email || "Account") : "";
+
+    if (homeNavGuestActions) homeNavGuestActions.classList.toggle("hidden", isLoggedIn);
+    if (homeNavAuthActions) homeNavAuthActions.classList.toggle("hidden", !isLoggedIn);
+    if (homeUserPill) homeUserPill.textContent = label;
+
+    const fullName = u && u.full_name ? String(u.full_name).trim() : "";
+    const email = u && u.email ? String(u.email).trim() : "";
+    const displayName = fullName || email || "Student";
+    const parts = displayName.split(/\s+/).filter(Boolean);
+    const initials = parts.length >= 2
+      ? (parts[0][0] + parts[parts.length - 1][0]).toUpperCase()
+      : displayName.slice(0, 2).toUpperCase();
+
+    if (sidebarUserInitials) sidebarUserInitials.textContent = initials || "U";
+    if (sidebarUserName) sidebarUserName.textContent = displayName;
+    if (sidebarUserEmail) sidebarUserEmail.textContent = email;
+
+    if (heroPrimaryBtn) {
+      heroPrimaryBtn.textContent = isLoggedIn ? "Open Workspace" : "Get Started Free";
+    }
+    if (heroSecondaryBtn) {
+      heroSecondaryBtn.classList.toggle("hidden", isLoggedIn);
+    }
+  } catch (err) {
+    console.error("updateAccountUi error:", err);
+  }
+}
+
+function showHomePageView() {
+  try {
+    if (appShell) appShell.classList.add("hidden");
+    if (homePageView) homePageView.classList.remove("hidden");
+    updateAccountUi();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  } catch (err) {
+    console.error("showHomePageView error:", err);
+  }
+}
+
+function showWorkspaceShellView() {
+  try {
+    if (homePageView) homePageView.classList.add("hidden");
+    if (appShell) appShell.classList.remove("hidden");
+    updateAccountUi();
+    loadWorkspaceDataOnce();
+  } catch (err) {
+    console.error("showWorkspaceShellView error:", err);
+  }
+}
+
+function loadWorkspaceDataOnce() {
+  try {
+    if (authState.workspaceLoaded) return;
+    authState.workspaceLoaded = true;
+    loadFolders();
+    loadSavedNotes();
+    if (typeof refreshPracticeCounts === "function") refreshPracticeCounts();
+    checkEmptyFoldersBanner();
+  } catch (err) {
+    console.error("loadWorkspaceDataOnce error:", err);
+  }
+}
+
+function setAuthModalMode(mode) {
+  try {
+    authState.mode = mode === "register" ? "register" : "login";
+    const isReg = authState.mode === "register";
+    if (authTabLogin) authTabLogin.classList.toggle("active", !isReg);
+    if (authTabRegister) authTabRegister.classList.toggle("active", isReg);
+    if (authFullNameGroup) authFullNameGroup.classList.toggle("hidden", !isReg);
+    if (authConfirmPasswordGroup) authConfirmPasswordGroup.classList.toggle("hidden", !isReg);
+    if (authModalTitle) {
+      authModalTitle.textContent = isReg ? "Create Your VidyaSetu-AI Account" : "Log In to VidyaSetu-AI";
+    }
+    if (authSubmitBtn) {
+      authSubmitBtn.textContent = isReg ? "Create Account" : "Log In";
+    }
+    if (authErrorBox) {
+      authErrorBox.textContent = "";
+      authErrorBox.classList.add("hidden");
+    }
+  } catch (err) {
+    console.error("setAuthModalMode error:", err);
+  }
+}
+
+function openAuthModal(mode = "login") {
+  try {
+    if (!authModal) return;
+    setAuthModalMode(mode);
+    authModal.classList.remove("hidden");
+    if (mode === "register" && authFullNameInput) {
+      authFullNameInput.focus();
+    } else if (authEmailInput) {
+      authEmailInput.focus();
+    }
+  } catch (err) {
+    console.error("openAuthModal error:", err);
+  }
+}
+
+function closeAuthModal() {
+  try {
+    if (authModal) authModal.classList.add("hidden");
+  } catch (_) {}
+}
+
+function showAuthError(msg) {
+  try {
+    if (!authErrorBox) return;
+    authErrorBox.textContent = msg || "Authentication failed.";
+    authErrorBox.classList.remove("hidden");
+  } catch (_) {}
+}
+
+async function submitAuthForm() {
+  try {
+    if (authState.submitting) return;
+    const isReg = authState.mode === "register";
+    const fullName = authFullNameInput ? authFullNameInput.value.trim() : "";
+    const email = authEmailInput ? authEmailInput.value.trim() : "";
+    const password = authPasswordInput ? authPasswordInput.value : "";
+    const confirmPw = authConfirmPasswordInput ? authConfirmPasswordInput.value : "";
+
+    if (isReg && fullName.length < 2) {
+      showAuthError("Please enter your full name.");
+      return;
+    }
+    if (!email || !email.includes("@")) {
+      showAuthError("Please enter a valid email address.");
+      return;
+    }
+    if (password.length < 6) {
+      showAuthError("Password must be at least 6 characters long.");
+      return;
+    }
+    if (isReg && password !== confirmPw) {
+      showAuthError("Passwords do not match.");
+      return;
+    }
+
+    authState.submitting = true;
+    if (authErrorBox) authErrorBox.classList.add("hidden");
+    if (authSubmitBtn) {
+      authSubmitBtn.disabled = true;
+      authSubmitBtn.textContent = isReg ? "Creating Account..." : "Logging In...";
+    }
+
+    const endpoint = isReg ? `${API_BASE}/auth/register` : `${API_BASE}/auth/login`;
+    const body = isReg ? { full_name: fullName, email, password } : { email, password };
+
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (!res.ok || data.status === "error" || !data.user) {
+      throw new Error(data.message || data.detail || "Authentication failed.");
+    }
+
+    authState.user = data.user;
+    authState.workspaceLoaded = false;
+    if (authPasswordInput) authPasswordInput.value = "";
+    if (authConfirmPasswordInput) authConfirmPasswordInput.value = "";
+    closeAuthModal();
+    showWorkspaceShellView();
+    if (typeof showToast === "function") {
+      showToast(isReg ? "Account created successfully." : "Welcome back!", "success");
+    }
+  } catch (err) {
+    console.error("submitAuthForm error:", err);
+    showAuthError(err.message || "Could not complete request.");
+  } finally {
+    authState.submitting = false;
+    if (authSubmitBtn) {
+      authSubmitBtn.disabled = false;
+      authSubmitBtn.textContent = authState.mode === "register" ? "Create Account" : "Log In";
+    }
+  }
+}
+
+function clearWorkspaceInMemoryState() {
+  try {
+    clearQuizTimer();
+    authState.user = null;
+    authState.workspaceLoaded = false;
+    explorerState.folders = [];
+    explorerState.notes = [];
+    explorerState.emptyFolders = [];
+    quizState.savedQuizzes = [];
+    quizState.activeQuiz = null;
+    quizState.lastAttemptResult = null;
+    quizState.weakAnalytics = null;
+    quizState.selectedNoteIds.clear();
+    samplePaperState.savedPapers = [];
+    samplePaperState.activePaper = null;
+    samplePaperState.selectedNoteIds.clear();
+    if (explorerTree) explorerTree.innerHTML = "";
+    if (notesDisplay) notesDisplay.innerHTML = DEFAULT_EMPTY_NOTES.exact;
+    if (savedNotesDisplay) savedNotesDisplay.innerHTML = "";
+    if (sidebarQuizzesCount) sidebarQuizzesCount.classList.add("hidden");
+    if (sidebarPapersCount) sidebarPapersCount.classList.add("hidden");
+    closeGlobalSearchPalette();
+    closeAuthModal();
+    closeSettingsModal();
+  } catch (err) {
+    console.error("clearWorkspaceInMemoryState error:", err);
+  }
+}
+
+async function handleLogout() {
+  try {
+    if (!confirmLeaveActiveQuiz()) return;
+    await fetch(`${API_BASE}/auth/logout`, { method: "POST" }).catch(() => null);
+    clearWorkspaceInMemoryState();
+    showHomePageView();
+    if (typeof showToast === "function") {
+      showToast("You have been logged out.", "info");
+    }
+  } catch (err) {
+    console.error("handleLogout error:", err);
+  }
+}
+
+async function checkAuthAndBoot() {
+  try {
+    const res = await fetch(`${API_BASE}/auth/me`);
+    if (res.ok) {
+      const data = await res.json();
+      if (data && data.authenticated && data.user) {
+        authState.user = data.user;
+        showWorkspaceShellView();
+        return;
+      }
+    }
+    authState.user = null;
+    showHomePageView();
+  } catch (err) {
+    console.error("checkAuthAndBoot error:", err);
+    authState.user = null;
+    showHomePageView();
+  }
+}
+
+// Wrap window.fetch to always include credentials on API calls and handle 401 expiry cleanly
+const _nativeFetch = window.fetch.bind(window);
+window.fetch = async (input, init = {}) => {
+  const urlStr = typeof input === "string" ? input : (input && input.url) || "";
+  const isApiCall = (API_BASE && urlStr.startsWith(API_BASE)) || urlStr.startsWith("/");
+  const nextInit = isApiCall ? { credentials: "include", ...init } : init;
+
+  const response = await _nativeFetch(input, nextInit);
+  try {
+    const isAuthEndpoint = urlStr.includes("/auth/");
+    if (
+      response.status === 401 &&
+      isApiCall &&
+      !isAuthEndpoint &&
+      authState.user !== null &&
+      !authState.handling401
+    ) {
+      authState.handling401 = true;
+      clearWorkspaceInMemoryState();
+      showHomePageView();
+      openAuthModal("login");
+      if (typeof showToast === "function") {
+        showToast("Session expired. Please log in again.", "error");
+      }
+      setTimeout(() => {
+        authState.handling401 = false;
+      }, 1000);
+    }
+  } catch (_) {}
+  return response;
+};
+
+// Event listeners for Home Page & Auth Modal
+if (homeLoginBtn) homeLoginBtn.addEventListener("click", () => openAuthModal("login"));
+if (homeGetStartedBtn) homeGetStartedBtn.addEventListener("click", () => openAuthModal("register"));
+if (heroPrimaryBtn) {
+  heroPrimaryBtn.addEventListener("click", () => {
+    if (authState.user) showWorkspaceShellView();
+    else openAuthModal("register");
+  });
+}
+if (heroSecondaryBtn) heroSecondaryBtn.addEventListener("click", () => openAuthModal("login"));
+if (homeOpenWorkspaceBtn) homeOpenWorkspaceBtn.addEventListener("click", showWorkspaceShellView);
+if (homeLogoutBtn) homeLogoutBtn.addEventListener("click", handleLogout);
+if (sidebarBrandHomeBtn) {
+  sidebarBrandHomeBtn.addEventListener("click", () => {
+    try {
+      if (!confirmLeaveActiveQuiz()) return;
+      showHomePageView();
+    } catch (err) {
+      console.error("sidebarBrandHomeBtn click error:", err);
+    }
+  });
+  sidebarBrandHomeBtn.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      sidebarBrandHomeBtn.click();
+    }
+  });
+}
+if (workspaceBrandHomeBtn) {
+  workspaceBrandHomeBtn.addEventListener("click", () => {
+    if (!confirmLeaveActiveQuiz()) return;
+    showHomePageView();
+  });
+}
+if (sidebarLogoutBtn) sidebarLogoutBtn.addEventListener("click", handleLogout);
+if (closeAuthModalBtn) closeAuthModalBtn.addEventListener("click", closeAuthModal);
+if (authModal) {
+  authModal.addEventListener("click", (e) => {
+    if (e.target === authModal) closeAuthModal();
+  });
+}
+if (authTabLogin) authTabLogin.addEventListener("click", () => setAuthModalMode("login"));
+if (authTabRegister) authTabRegister.addEventListener("click", () => setAuthModalMode("register"));
+if (authTogglePasswordBtn && authPasswordInput) {
+  authTogglePasswordBtn.addEventListener("click", () => {
+    const isPw = authPasswordInput.type === "password";
+    authPasswordInput.type = isPw ? "text" : "password";
+    authTogglePasswordBtn.textContent = isPw ? "Hide" : "Show";
+  });
+}
+if (authSubmitBtn) authSubmitBtn.addEventListener("click", submitAuthForm);
+[authFullNameInput, authEmailInput, authPasswordInput, authConfirmPasswordInput].forEach((inp) => {
+  if (inp) {
+    inp.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submitAuthForm();
+      }
+    });
+  }
+});
+
+// =========================================================================
+// THEME & SETTINGS MODAL
+// =========================================================================
+const THEME_STORAGE_KEY = "vidyasetu_theme";
+const homeThemeToggleBtn = document.getElementById("homeThemeToggleBtn");
+
+function applyTheme(theme) {
+  try {
+    const isDark = theme === "dark";
+    document.body.classList.toggle("dark-mode", isDark);
+    document.documentElement.setAttribute("data-theme", isDark ? "dark" : "light");
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, isDark ? "dark" : "light");
+    } catch (_) {}
+    if (themeLightBtn) themeLightBtn.classList.toggle("active", !isDark);
+    if (themeDarkBtn) themeDarkBtn.classList.toggle("active", isDark);
+    if (homeThemeToggleBtn) {
+      homeThemeToggleBtn.textContent = isDark ? "☀ Light" : "🌙 Dark";
+      homeThemeToggleBtn.setAttribute("aria-pressed", isDark ? "true" : "false");
+    }
+  } catch (err) {
+    console.error("applyTheme error:", err);
+  }
+}
+
+if (homeThemeToggleBtn) {
+  homeThemeToggleBtn.addEventListener("click", () => {
+    try {
+      const isCurrentlyDark = document.documentElement.getAttribute("data-theme") === "dark";
+      applyTheme(isCurrentlyDark ? "light" : "dark");
+    } catch (err) {
+      console.error("homeThemeToggleBtn click error:", err);
+    }
+  });
+}
+
+(function initSavedTheme() {
+  try {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY);
+    applyTheme(saved === "dark" ? "dark" : "light");
+  } catch (_) {
+    applyTheme("light");
+  }
+})();
+
+function setSettingsMsg(el, text, isError = false) {
+  try {
+    if (!el) return;
+    if (!text) {
+      el.textContent = "";
+      el.classList.add("hidden");
+      el.classList.remove("is-error", "is-success");
+      return;
+    }
+    el.textContent = text;
+    el.classList.remove("hidden", "is-error", "is-success");
+    el.classList.add(isError ? "is-error" : "is-success");
+  } catch (_) {}
+}
+
+function openSettingsModal() {
+  try {
+    if (!settingsModal) return;
+    const u = authState.user || {};
+    if (settingsFullNameInput) settingsFullNameInput.value = u.full_name || "";
+    if (settingsEmailInput) settingsEmailInput.value = u.email || "";
+    if (settingsCurrPwInput) settingsCurrPwInput.value = "";
+    if (settingsNewPwInput) settingsNewPwInput.value = "";
+    if (settingsConfirmPwInput) settingsConfirmPwInput.value = "";
+    setSettingsMsg(settingsProfileMsg, "");
+    setSettingsMsg(settingsPwMsg, "");
+    const isDark = document.body.classList.contains("dark-mode");
+    if (themeLightBtn) themeLightBtn.classList.toggle("active", !isDark);
+    if (themeDarkBtn) themeDarkBtn.classList.toggle("active", isDark);
+    settingsModal.classList.remove("hidden");
+  } catch (err) {
+    console.error("openSettingsModal error:", err);
+  }
+}
+
+function closeSettingsModal() {
+  try {
+    if (settingsModal) settingsModal.classList.add("hidden");
+  } catch (_) {}
+}
+
+async function handleSaveProfile() {
+  try {
+    if (!settingsFullNameInput || !settingsSaveProfileBtn) return;
+    const fullName = settingsFullNameInput.value.trim();
+    if (fullName.length < 2 || fullName.length > 80) {
+      setSettingsMsg(settingsProfileMsg, "Full name must be between 2 and 80 characters.", true);
+      return;
+    }
+    settingsSaveProfileBtn.disabled = true;
+    settingsSaveProfileBtn.textContent = "Saving...";
+    setSettingsMsg(settingsProfileMsg, "");
+
+    const res = await fetch(`${API_BASE}/auth/profile`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ full_name: fullName }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.user) {
+      throw new Error(data.detail || data.message || "Failed to update profile.");
+    }
+    authState.user = data.user;
+    updateAccountUi();
+    setSettingsMsg(settingsProfileMsg, "Profile updated successfully.", false);
+    if (typeof showToast === "function") showToast("Profile updated.", "success");
+  } catch (err) {
+    console.error("handleSaveProfile error:", err);
+    setSettingsMsg(settingsProfileMsg, err.message || "Failed to update profile.", true);
+  } finally {
+    if (settingsSaveProfileBtn) {
+      settingsSaveProfileBtn.disabled = false;
+      settingsSaveProfileBtn.textContent = "Save Profile";
+    }
+  }
+}
+
+async function handleChangePassword() {
+  try {
+    if (!settingsCurrPwInput || !settingsNewPwInput || !settingsConfirmPwInput || !settingsUpdatePwBtn) return;
+    const currentPassword = settingsCurrPwInput.value;
+    const newPassword = settingsNewPwInput.value;
+    const confirmPassword = settingsConfirmPwInput.value;
+
+    if (!currentPassword) {
+      setSettingsMsg(settingsPwMsg, "Please enter your current password.", true);
+      return;
+    }
+    if (newPassword.length < 6) {
+      setSettingsMsg(settingsPwMsg, "New password must be at least 6 characters long.", true);
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setSettingsMsg(settingsPwMsg, "New passwords do not match.", true);
+      return;
+    }
+
+    settingsUpdatePwBtn.disabled = true;
+    settingsUpdatePwBtn.textContent = "Updating...";
+    setSettingsMsg(settingsPwMsg, "");
+
+    const res = await fetch(`${API_BASE}/auth/change-password`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        current_password: currentPassword,
+        new_password: newPassword,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || data.status !== "password_updated") {
+      throw new Error(data.detail || data.message || "Failed to update password.");
+    }
+    settingsCurrPwInput.value = "";
+    settingsNewPwInput.value = "";
+    settingsConfirmPwInput.value = "";
+    setSettingsMsg(settingsPwMsg, "Password updated successfully.", false);
+    if (typeof showToast === "function") showToast("Password updated.", "success");
+  } catch (err) {
+    console.error("handleChangePassword error:", err);
+    setSettingsMsg(settingsPwMsg, err.message || "Failed to update password.", true);
+  } finally {
+    if (settingsUpdatePwBtn) {
+      settingsUpdatePwBtn.disabled = false;
+      settingsUpdatePwBtn.textContent = "Update Password";
+    }
+  }
+}
+
+if (sidebarSettingsBtn) sidebarSettingsBtn.addEventListener("click", openSettingsModal);
+if (closeSettingsModalBtn) closeSettingsModalBtn.addEventListener("click", closeSettingsModal);
+if (settingsModal) {
+  settingsModal.addEventListener("click", (e) => {
+    if (e.target === settingsModal) closeSettingsModal();
+  });
+}
+if (themeLightBtn) themeLightBtn.addEventListener("click", () => applyTheme("light"));
+if (themeDarkBtn) themeDarkBtn.addEventListener("click", () => applyTheme("dark"));
+if (settingsSaveProfileBtn) settingsSaveProfileBtn.addEventListener("click", handleSaveProfile);
+if (settingsUpdatePwBtn) settingsUpdatePwBtn.addEventListener("click", handleChangePassword);
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && settingsModal && !settingsModal.classList.contains("hidden")) {
+    closeSettingsModal();
   }
 });

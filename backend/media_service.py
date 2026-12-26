@@ -1549,3 +1549,88 @@ def extract_text_from_practice_upload(
     except Exception as e:
         traceback.print_exc()
         raise ValueError(f"Could not extract text from uploaded file: {str(e)}")
+
+
+# =========================================================================
+# PHASE 9A: ADAPTIVE PDF PAGE RENDERING & COMPACT RETRY HELPERS
+# =========================================================================
+
+
+def render_pdf_page_adaptive(
+    page,
+    dpi: int = 200,
+    max_edge_px: int = 2048,
+    jpeg_quality: int = 90,
+) -> tuple[bytes, str, int, int]:
+    """
+    Render a PyMuPDF page at readable DPI (default 200) capped at max_edge_px on the longest edge.
+    Encodes as crisp RGB JPEG (or PNG if small) and releases pixmap resources immediately.
+    Returns (image_bytes, mime_type, width, height).
+    """
+    import io as _io
+    import fitz as _fitz
+    from PIL import Image as _Image
+
+    pix = None
+    try:
+        rect = page.rect
+        base_zoom = max(1.0, float(dpi) / 72.0)
+        longest_pt = max(float(rect.width), float(rect.height), 1.0)
+        if longest_pt * base_zoom > max_edge_px:
+            zoom = float(max_edge_px) / longest_pt
+        else:
+            zoom = base_zoom
+
+        mat = _fitz.Matrix(zoom, zoom)
+        pix = page.get_pixmap(matrix=mat, alpha=False)
+        w, h = int(pix.width), int(pix.height)
+
+        png_bytes = pix.tobytes("png")
+        # Keep small PNGs directly; convert dense/large (>220 KB) pages to high-quality RGB JPEG
+        if len(png_bytes) <= 220 * 1024:
+            return png_bytes, "image/png", w, h
+
+        img = _Image.frombytes("RGB", [w, h], pix.samples)
+        buf = _io.BytesIO()
+        img.save(buf, format="JPEG", quality=int(jpeg_quality), optimize=True)
+        jpg_bytes = buf.getvalue()
+        if len(jpg_bytes) < len(png_bytes):
+            return jpg_bytes, "image/jpeg", w, h
+        return png_bytes, "image/png", w, h
+    except Exception as e:
+        traceback.print_exc()
+        raise e
+    finally:
+        pix = None
+
+
+def make_compact_retry_image(
+    img_bytes: bytes,
+    max_edge_px: int = 1550,
+    jpeg_quality: int = 82,
+) -> tuple[bytes, str, int, int]:
+    """
+    Create a compact RGB JPEG retry variant capped at max_edge_px for slow/504 page retries.
+    Returns (compact_bytes, 'image/jpeg', width, height).
+    """
+    import io as _io
+    from PIL import Image as _Image
+
+    try:
+        with _Image.open(_io.BytesIO(img_bytes)) as img:
+            rgb = img.convert("RGB")
+            w, h = rgb.size
+            longest = max(w, h, 1)
+            if longest > max_edge_px:
+                scale = float(max_edge_px) / float(longest)
+                new_w = max(1, int(round(w * scale)))
+                new_h = max(1, int(round(h * scale)))
+                rgb = rgb.resize((new_w, new_h), _Image.Resampling.LANCZOS)
+                w, h = new_w, new_h
+
+            buf = _io.BytesIO()
+            rgb.save(buf, format="JPEG", quality=int(jpeg_quality), optimize=True)
+            return buf.getvalue(), "image/jpeg", w, h
+    except Exception as e:
+        traceback.print_exc()
+        return img_bytes, "image/jpeg", 0, 0

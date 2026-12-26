@@ -2,7 +2,6 @@
 .venv/
 __pycache__/
 *.db
-
-
-backend/static/extracted_images/
-
+*.db-wal
+*.db-shm
+backend/static/extracted_images/*
